@@ -96,32 +96,32 @@ const VARIANT_STYLES: Record<
 > = {
   default: {
     icon: HelpCircle,
-    iconWrap: 'bg-[#ffc0cb]/30 text-[#d86969]',
+    iconWrap: 'bg-[#ffc0cb]/30 dark:bg-[#f28d8d]/20 text-[#d86969] dark:text-[#f28d8d]',
     button: 'bg-[#f28d8d] hover:bg-[#e57a7a] focus-visible:ring-[#f28d8d]/40',
   },
   danger: {
     icon: Trash2,
-    iconWrap: 'bg-red-50 text-red-600',
+    iconWrap: 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400',
     button: 'bg-red-600 hover:bg-red-700 focus-visible:ring-red-300',
   },
   warning: {
     icon: AlertTriangle,
-    iconWrap: 'bg-amber-50 text-amber-600',
+    iconWrap: 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400',
     button: 'bg-amber-500 hover:bg-amber-600 focus-visible:ring-amber-300',
   },
   info: {
     icon: Info,
-    iconWrap: 'bg-sky-50 text-sky-600',
+    iconWrap: 'bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400',
     button: 'bg-[#f28d8d] hover:bg-[#e57a7a] focus-visible:ring-[#f28d8d]/40',
   },
   success: {
     icon: CheckCircle2,
-    iconWrap: 'bg-emerald-50 text-emerald-600',
+    iconWrap: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
     button: 'bg-emerald-600 hover:bg-emerald-700 focus-visible:ring-emerald-300',
   },
   error: {
     icon: XCircle,
-    iconWrap: 'bg-red-50 text-red-600',
+    iconWrap: 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400',
     button: 'bg-[#f28d8d] hover:bg-[#e57a7a] focus-visible:ring-[#f28d8d]/40',
   },
 };
@@ -150,6 +150,7 @@ function DialogView({ req }: { req: DialogRequest }) {
     else req.resolve(result === 'ok' ? value : null);
   };
 
+  // Effect 1: Focus & select input only once per dialog open (not on every keystroke)
   useEffect(() => {
     const t = setTimeout(() => {
       if (req.kind === 'prompt') {
@@ -159,20 +160,28 @@ function DialogView({ req }: { req: DialogRequest }) {
         primaryRef.current?.focus();
       }
     }, 20);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [req.id, req.kind]);
+
+  // Effect 2: Listen for Escape key to cancel dialog without depending on input value
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        close('cancel');
+        remove(req.id);
+        if (req.kind === 'confirm') req.resolve(false);
+        else if (req.kind === 'alert') req.resolve();
+        else req.resolve(null);
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
-      clearTimeout(t);
       window.removeEventListener('keydown', onKey, true);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [req.id, value]);
+  }, [req]);
 
   const primaryText =
     req.kind === 'alert'
@@ -182,7 +191,7 @@ function DialogView({ req }: { req: DialogRequest }) {
 
   return (
     <div
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px] animate-fade-in"
+      className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-[2px] animate-fade-in"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close('cancel');
       }}
@@ -192,7 +201,7 @@ function DialogView({ req }: { req: DialogRequest }) {
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={`app-dialog-title-${req.id}`}
-        className="w-full max-w-sm bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="p-5 pb-4 flex gap-3.5 relative">
@@ -200,11 +209,11 @@ function DialogView({ req }: { req: DialogRequest }) {
             <Icon className="w-5 h-5" />
           </div>
           <div className="flex-1 min-w-0 pt-0.5 pr-5">
-            <h3 id={`app-dialog-title-${req.id}`} className="text-sm font-bold text-slate-900">
+            <h3 id={`app-dialog-title-${req.id}`} className="text-sm font-bold text-slate-900 dark:text-slate-100">
               {title}
             </h3>
             {req.options.message && (
-              <div className="mt-1.5 text-[13px] leading-relaxed text-slate-600 whitespace-pre-line break-words">
+              <div className="mt-1.5 text-[13px] leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line break-words">
                 {req.options.message}
               </div>
             )}
@@ -223,7 +232,7 @@ function DialogView({ req }: { req: DialogRequest }) {
                     value={value}
                     placeholder={req.options.placeholder}
                     onChange={(e) => setValue(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40"
                   />
                 ) : (
                   <input
@@ -232,7 +241,7 @@ function DialogView({ req }: { req: DialogRequest }) {
                     value={value}
                     placeholder={req.options.placeholder}
                     onChange={(e) => setValue(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40"
                   />
                 )}
               </form>
@@ -241,19 +250,19 @@ function DialogView({ req }: { req: DialogRequest }) {
           <button
             type="button"
             onClick={() => close('cancel')}
-            className="absolute top-3.5 right-3.5 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="absolute top-3.5 right-3.5 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label="Đóng"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+        <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
           {cancelText && (
             <button
               type="button"
               onClick={() => close('cancel')}
-              className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
             >
               {cancelText}
             </button>

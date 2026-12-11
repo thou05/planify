@@ -34,7 +34,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
       }
     } else if (exception instanceof Error) {
       this.logger.error(`Unhandled Error: ${exception.message}`, exception.stack);
-      message = exception.message;
+      if (process.env.NODE_ENV !== 'production') {
+        message = exception.message;
+      }
+    } else {
+      this.logger.error(`Unhandled Exception: ${String(exception)}`);
     }
 
     response.status(status).json({

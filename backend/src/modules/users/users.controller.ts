@@ -13,6 +13,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { UsersService } from './users.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
@@ -43,7 +44,11 @@ export class UsersController {
   @Post('upload-avatar')
   @ApiOperation({ summary: 'Tải ảnh đại diện (Avatar) từ thiết bị' })
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+    }),
+  )
   async uploadAvatar(
     @CurrentUser('id') userId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -54,7 +59,11 @@ export class UsersController {
   @Post('upload-cover')
   @ApiOperation({ summary: 'Tải ảnh bìa (Cover Image) từ thiết bị' })
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
   async uploadCover(
     @CurrentUser('id') userId: string,
     @UploadedFile() file: Express.Multer.File,
@@ -91,7 +100,7 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'Cập nhật tùy chọn thông báo thành công' })
   async updateNotificationPreferences(
     @CurrentUser('id') userId: string,
-    @Body() dto: Record<string, any>,
+    @Body() dto: UpdateNotificationPreferencesDto,
   ) {
     return this.usersService.updateNotificationPreferences(userId, dto);
   }

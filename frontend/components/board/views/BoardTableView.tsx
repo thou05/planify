@@ -573,9 +573,9 @@ export default function BoardTableView({
                   <td className="py-2.5 px-3">
                     {card.card_labels?.length > 0 ? (
                       <div className="flex flex-wrap gap-1">
-                        {card.card_labels.map((cl: any) => (
+                        {card.card_labels.map((cl: any, idx: number) => (
                           <span
-                            key={cl.label?.id || Math.random()}
+                            key={cl.label?.id || cl.label_id || `${card.id}-label-${idx}`}
                             className="px-1.5 py-0.2 rounded-xs text-[10px] font-semibold text-white"
                             style={{ backgroundColor: cl.label?.color || '#3b82f6' }}
                           >

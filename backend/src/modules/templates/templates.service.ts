@@ -450,7 +450,7 @@ export class TemplatesService {
   /**
    * Xem chi tiết Template kèm cấu trúc Lists/Cards/Checklists
    */
-  async findById(id: string, currentUserId?: string) {
+  async findById(id: string, currentUserId?: string, incrementView = false) {
     try {
       const { data, error } = await this.supabase
         .from('templates')
@@ -464,12 +464,15 @@ export class TemplatesService {
           throw new ForbiddenException('Bạn không có quyền truy cập mẫu riêng tư này');
         }
 
-        // Tăng view count trong nền
-        this.supabase
-          .from('templates')
-          .update({ view_count: (data.view_count || 0) + 1 })
-          .eq('id', id)
-          .then();
+        // Tăng view count trong nền khi được yêu cầu
+        if (incrementView) {
+          void Promise.resolve(
+            this.supabase
+              .from('templates')
+              .update({ view_count: (data.view_count || 0) + 1 })
+              .eq('id', id),
+          ).catch(() => {});
+        }
 
         return data;
       }

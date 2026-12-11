@@ -1,10 +1,19 @@
-import { Injectable, NotFoundException, BadRequestException, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  OnModuleInit,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { QueryNotificationsDto } from './dto/query-notifications.dto';
 
 @Injectable()
-export class NotificationsService implements OnModuleInit {
+export class NotificationsService implements OnModuleInit, OnModuleDestroy {
+  private reminderInterval: ReturnType<typeof setInterval> | null = null;
+  private isCheckingReminders = false;
+
   constructor(private readonly supabase: SupabaseService) {}
 
   onModuleInit() {
@@ -14,11 +23,21 @@ export class NotificationsService implements OnModuleInit {
     });
 
     // Chạy quét hạn chót thẻ nền mỗi 2 phút
-    setInterval(() => {
+    this.reminderInterval = setInterval(() => {
+      if (this.isCheckingReminders) {
+        return;
+      }
       this.checkDueCardReminders().catch((err) => {
         console.error('Lỗi khi quét hạn chót thẻ định kỳ:', err);
       });
     }, 2 * 60 * 1000);
+  }
+
+  onModuleDestroy() {
+    if (this.reminderInterval) {
+      clearInterval(this.reminderInterval);
+      this.reminderInterval = null;
+    }
   }
 
   /**
@@ -80,9 +99,6 @@ export class NotificationsService implements OnModuleInit {
    * Lấy danh sách thông báo của người dùng kèm số lượng chưa đọc
    */
   async getUserNotifications(userId: string, query?: QueryNotificationsDto) {
-    // Kích hoạt quét nhanh thẻ đến hạn của user
-    this.checkDueCardReminders(userId).catch(() => {});
-
     const page = query?.page && query.page > 0 ? query.page : 1;
     const limit = query?.limit && query.limit > 0 ? query.limit : 20;
     const offset = (page - 1) * limit;
@@ -124,9 +140,6 @@ export class NotificationsService implements OnModuleInit {
    * Đếm nhanh số lượng thông báo chưa đọc
    */
   async getUnreadCount(userId: string): Promise<{ count: number }> {
-    // Kích hoạt quét nhanh thẻ đến hạn của user
-    this.checkDueCardReminders(userId).catch(() => {});
-
     const { count, error } = await this.supabase
       .from('notifications')
       .select('*', { count: 'exact', head: true })
@@ -235,6 +248,10 @@ export class NotificationsService implements OnModuleInit {
    * Quét các thẻ & mục công việc con có hạn chót (sắp đến hạn hoặc quá hạn) để tự động tạo thông báo
    */
   async checkDueCardReminders(targetUserId?: string) {
+    if (this.isCheckingReminders) {
+      return;
+    }
+    this.isCheckingReminders = true;
     try {
       const now = new Date();
 
@@ -483,6 +500,8 @@ export class NotificationsService implements OnModuleInit {
       }
     } catch (err) {
       console.error('Lỗi khi quét thông báo hạn chót thẻ & mục công việc:', err);
+    } finally {
+      this.isCheckingReminders = false;
     }
   }
 }

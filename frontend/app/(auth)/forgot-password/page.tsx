@@ -20,6 +20,7 @@ function ForgotPasswordForm() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [error, setError] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [timer, setTimer] = useState(60);
   const [isResending, setIsResending] = useState(false);
@@ -60,8 +61,10 @@ function ForgotPasswordForm() {
     }
 
     setIsLoading(true);
+    setOtpNotice('');
     try {
-      await forgotPassword(cleanEmail);
+      const res = await forgotPassword(cleanEmail);
+      setOtpNotice(res?.warning || '');
       setStep(2);
     } catch (err: any) {
       setError(err.message || 'Không thể gửi mã xác thực. Vui lòng kiểm tra lại email.');
@@ -77,7 +80,8 @@ function ForgotPasswordForm() {
     setError('');
     setIsResending(true);
     try {
-      await forgotPassword(email.trim().toLowerCase());
+      const res = await forgotPassword(email.trim().toLowerCase());
+      setOtpNotice(res?.warning || '');
       setTimer(60);
       setOtpDigits(['', '', '', '', '', '']);
       otpInputRefs.current[0]?.focus();
@@ -254,12 +258,20 @@ function ForgotPasswordForm() {
               onClick={() => {
                 setStep(1);
                 setError('');
+                setOtpNotice('');
               }}
               className="mt-1 text-[11px] font-semibold text-[#d86969] hover:underline cursor-pointer"
             >
               Thay đổi email
             </button>
           </div>
+
+          {otpNotice && (
+            <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 text-amber-800 dark:text-amber-200 text-xs leading-relaxed flex items-start gap-2">
+              <span className="shrink-0">ℹ️</span>
+              <span>{otpNotice}</span>
+            </div>
+          )}
 
           {/* 6 Ô Nhập OTP */}
           <div>

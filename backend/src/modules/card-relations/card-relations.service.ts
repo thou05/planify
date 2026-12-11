@@ -79,6 +79,9 @@ export class CardRelationsService {
       .maybeSingle();
 
     if (wsMember) {
+      if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
+        return board;
+      }
       if (wsMember.role === 'GUEST') {
         throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
       }
@@ -110,11 +113,11 @@ export class CardRelationsService {
     }
 
     const boardId = (card.list as any)?.board_id;
-    let workspaceId = '';
-    if (boardId) {
-      const b = await this.verifyBoardAccess(boardId, userId, requireEdit);
-      workspaceId = b.workspace_id;
+    if (!boardId) {
+      throw new NotFoundException('Không tìm thấy Bảng chứa thẻ này');
     }
+    const b = await this.verifyBoardAccess(boardId, userId, requireEdit);
+    const workspaceId = b.workspace_id || '';
 
     return { card, boardId, workspaceId };
   }
@@ -241,9 +244,9 @@ export class CardRelationsService {
       throw new BadRequestException('Không thể tạo quan hệ giữa thẻ với chính nó');
     }
 
-    // Xác thực quyền truy cập cả 2 thẻ
-    const { card: sourceCard, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId);
-    const { card: targetCard } = await this.verifyCardAccess(dto.relatedCardId, userId);
+    // Xác thực quyền chỉnh sửa cả 2 thẻ
+    const { card: sourceCard, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
+    const { card: targetCard } = await this.verifyCardAccess(dto.relatedCardId, userId, true);
 
     // Kiểm tra xem quan hệ đã tồn tại chưa
     const { data: existing } = await this.supabase
@@ -403,7 +406,7 @@ export class CardRelationsService {
    * Xóa một mối quan hệ thẻ và quan hệ đối ứng
    */
   async deleteCardRelation(cardId: string, relationId: string, userId: string) {
-    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId);
+    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
 
     // Lấy thông tin quan hệ cần xóa
     const { data: relation, error } = await this.supabase
@@ -472,7 +475,7 @@ export class CardRelationsService {
    * Tìm kiếm các thẻ ứng viên để thêm quan hệ (cùng Workspace hoặc Bảng)
    */
   async searchCandidateCards(cardId: string, query: string = '', userId: string) {
-    const { workspaceId } = await this.verifyCardAccess(cardId, userId);
+    const { boardId: currentBoardId, workspaceId } = await this.verifyCardAccess(cardId, userId, false);
 
     // Lấy danh sách ID các thẻ đã được liên kết với thẻ hiện tại để loại trừ
     const { data: existingRelations } = await this.supabase
@@ -489,13 +492,63 @@ export class CardRelationsService {
       }
     }
 
-    // Lấy tất cả các board trong workspace
-    const { data: boards } = await this.supabase
-      .from('boards')
-      .select('id')
-      .eq('workspace_id', workspaceId);
+    let boardIds: string[] = [];
+    if (workspaceId) {
+      // Lấy tất cả các board trong workspace kèm visibility để lọc đúng quyền đọc
+      const { data: boards } = await this.supabase
+        .from('boards')
+        .select('id, visibility')
+        .eq('workspace_id', workspaceId);
 
-    const boardIds = boards?.map((b) => b.id) || [];
+      const allBoards = boards || [];
+      if (allBoards.length === 0) {
+        return [];
+      }
+
+      const [{ data: workspace }, { data: wsMember }, { data: userBoardMembers }] =
+        await Promise.all([
+          this.supabase
+            .from('workspaces')
+            .select('owner_id')
+            .eq('id', workspaceId)
+            .maybeSingle(),
+          this.supabase
+            .from('workspace_members')
+            .select('role')
+            .eq('workspace_id', workspaceId)
+            .eq('user_id', userId)
+            .maybeSingle(),
+          this.supabase
+            .from('board_members')
+            .select('board_id')
+            .eq('user_id', userId)
+            .in(
+              'board_id',
+              allBoards.map((b) => b.id),
+            ),
+        ]);
+
+      const isWsOwnerOrAdmin =
+        workspace?.owner_id === userId ||
+        wsMember?.role === 'OWNER' ||
+        wsMember?.role === 'ADMIN';
+      const isWsGuest = wsMember?.role === 'GUEST';
+      const isWsRegularMember = Boolean(wsMember && !isWsGuest);
+      const memberBoardIds = new Set((userBoardMembers || []).map((bm) => bm.board_id));
+
+      boardIds = allBoards
+        .filter((b) => {
+          if (isWsOwnerOrAdmin) return true;
+          if (memberBoardIds.has(b.id)) return true;
+          if (isWsGuest) return false;
+          if (isWsRegularMember) return b.visibility !== 'PRIVATE';
+          return b.visibility === 'PUBLIC';
+        })
+        .map((b) => b.id);
+    } else if (currentBoardId) {
+      boardIds = [currentBoardId];
+    }
+
     if (boardIds.length === 0) {
       return [];
     }

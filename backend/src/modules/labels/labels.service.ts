@@ -55,6 +55,9 @@ export class LabelsService {
       .maybeSingle();
 
     if (wsMember) {
+      if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
+        return board;
+      }
       if (wsMember.role === 'GUEST') {
         throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
       }
@@ -86,9 +89,10 @@ export class LabelsService {
     }
 
     const boardId = (card.list as any)?.board_id;
-    if (boardId) {
-      await this.verifyBoardAccess(boardId, userId, requireEdit);
+    if (!boardId) {
+      throw new NotFoundException('Không tìm thấy Bảng chứa thẻ này');
     }
+    await this.verifyBoardAccess(boardId, userId, requireEdit);
 
     return { card, boardId };
   }
@@ -145,7 +149,7 @@ export class LabelsService {
       throw new NotFoundException('Không tìm thấy nhãn');
     }
 
-    await this.verifyBoardAccess(label.board_id, userId);
+    await this.verifyBoardAccess(label.board_id, userId, true);
 
     const updatePayload: Record<string, any> = {};
     if (dto.name !== undefined) updatePayload.name = dto.name.trim();
@@ -183,7 +187,7 @@ export class LabelsService {
       throw new NotFoundException('Không tìm thấy nhãn');
     }
 
-    await this.verifyBoardAccess(label.board_id, userId);
+    await this.verifyBoardAccess(label.board_id, userId, true);
 
     const { error: delError } = await this.supabase
       .from('labels')

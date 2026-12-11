@@ -16,6 +16,7 @@ import { AddMemberDto } from './dto/add-member.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 import { InviteMemberDto } from './dto/invite-member.dto';
 import { TransferOwnershipDto } from './dto/transfer-ownership.dto';
+import { ConvertGuestDto } from './dto/convert-guest.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -181,9 +182,14 @@ export class WorkspacesController {
     @Param('id') workspaceId: string,
     @Param('guestUserId') guestUserId: string,
     @CurrentUser('id') currentUserId: string,
-    @Body('role') role?: string,
+    @Body() dto?: ConvertGuestDto,
   ) {
-    return this.workspacesService.convertGuestToMember(workspaceId, currentUserId, guestUserId, role as any);
+    return this.workspacesService.convertGuestToMember(
+      workspaceId,
+      currentUserId,
+      guestUserId,
+      dto?.role,
+    );
   }
 
   // --- INVITATIONS ---

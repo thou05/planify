@@ -31,10 +31,12 @@ function RegisterForm() {
   const [isLoading, setIsLoading] = useState(false);
   const [isOtpModalOpen, setIsOtpModalOpen] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [otpNotice, setOtpNotice] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setOtpNotice('');
 
     if (password.length < 6) {
       setError('Mật khẩu phải có ít nhất 6 ký tự');
@@ -44,7 +46,8 @@ function RegisterForm() {
     setIsLoading(true);
 
     try {
-      await sendRegisterOtp(email.trim().toLowerCase(), name.trim());
+      const res = await sendRegisterOtp(email.trim().toLowerCase(), name.trim());
+      setOtpNotice(res?.warning || '');
       setIsOtpModalOpen(true);
     } catch (err: any) {
       setError(err.message || 'Không thể gửi mã xác thực. Vui lòng kiểm tra lại email.');
@@ -72,7 +75,8 @@ function RegisterForm() {
   };
 
   const handleResendOtp = async () => {
-    await sendRegisterOtp(email.trim().toLowerCase(), name.trim());
+    const res = await sendRegisterOtp(email.trim().toLowerCase(), name.trim());
+    setOtpNotice(res?.warning || '');
   };
 
   return (
@@ -214,6 +218,7 @@ function RegisterForm() {
         isLoading={isVerifying}
         title="Xác thực đăng ký tài khoản"
         description="Vui lòng nhập mã OTP 6 chữ số đã được gửi tới email để hoàn tất đăng ký"
+        notice={otpNotice}
       />
     </>
   );

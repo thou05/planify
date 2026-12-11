@@ -13,7 +13,6 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { Public } from '../../common/decorators/public.decorator';
 import { AttachmentsService } from './attachments.service';
 import { CreateLinkAttachmentDto } from './dto/create-link-attachment.dto';
 import { UpdateAttachmentDto } from './dto/update-attachment.dto';
@@ -30,10 +29,13 @@ export class AttachmentsController {
     return this.attachmentsService.findByCardId(cardId, userId);
   }
 
-  @Public()
   @Get('attachments/:id/download')
-  async download(@Param('id') id: string, @Res() res: any) {
-    return this.attachmentsService.download(id, res);
+  async download(
+    @Param('id') id: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: any,
+  ) {
+    return this.attachmentsService.download(id, userId, res);
   }
 
   @Post('cards/:cardId/attachments/upload')

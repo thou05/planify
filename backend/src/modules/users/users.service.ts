@@ -8,6 +8,7 @@ import * as bcrypt from 'bcrypt';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
 
 const META_TAG_REGEX = /\n?<!--planify_profile_meta:([\s\S]*?)-->$/;
 
@@ -43,6 +44,8 @@ function parseUserWithMetadata(user: any) {
     phone: user.phone || '',
     theme: user.theme || 'system',
     status: user.status,
+    google_id: user.google_id || null,
+    has_password: Boolean(user.has_password),
     created_at: user.created_at,
   };
 }
@@ -63,7 +66,9 @@ export class UsersService {
     }
 
     // Không trả về mật khẩu
+    const has_password = Boolean(user.password_hash);
     delete user.password_hash;
+    user.has_password = has_password;
 
     return parseUserWithMetadata(user);
   }
@@ -138,7 +143,9 @@ export class UsersService {
       if (fallbackError || !fallbackUser) {
         throw new BadRequestException(fallbackError?.message || 'Không thể cập nhật hồ sơ');
       }
+      const has_password = Boolean(fallbackUser.password_hash);
       delete fallbackUser.password_hash;
+      fallbackUser.has_password = has_password;
       return parseUserWithMetadata(fallbackUser);
     }
 
@@ -146,7 +153,9 @@ export class UsersService {
       throw new BadRequestException(error?.message || 'Không thể cập nhật hồ sơ');
     }
 
+    const has_password = Boolean(updatedUser.password_hash);
     delete updatedUser.password_hash;
+    updatedUser.has_password = has_password;
     return parseUserWithMetadata(updatedUser);
   }
 
@@ -276,7 +285,9 @@ export class UsersService {
     }
 
     if (!user.password_hash) {
-      throw new BadRequestException('Tài khoản này chưa thiết lập mật khẩu truyền thống');
+      throw new BadRequestException(
+        'Tài khoản đang đăng nhập qua Google không hỗ trợ đổi mật khẩu trực tiếp',
+      );
     }
 
     const isMatch = await bcrypt.compare(dto.currentPassword, user.password_hash);
@@ -478,11 +489,19 @@ export class UsersService {
     };
   }
 
-  async updateNotificationPreferences(userId: string, dto: Record<string, any>) {
+  async updateNotificationPreferences(
+    userId: string,
+    dto: UpdateNotificationPreferencesDto,
+  ) {
     const current = await this.getNotificationPreferences(userId);
     const updated = {
       ...current,
-      ...dto,
+      ...(dto.invitations !== undefined ? { invitations: dto.invitations } : {}),
+      ...(dto.removals !== undefined ? { removals: dto.removals } : {}),
+      ...(dto.assignments !== undefined ? { assignments: dto.assignments } : {}),
+      ...(dto.mentions !== undefined ? { mentions: dto.mentions } : {}),
+      ...(dto.due_reminders !== undefined ? { due_reminders: dto.due_reminders } : {}),
+      ...(dto.comments !== undefined ? { comments: dto.comments } : {}),
     };
 
     this.inMemoryPreferences.set(userId, updated);

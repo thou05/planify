@@ -357,7 +357,7 @@ export default function ImportBoardModal({
         const rawDue = findRowVal(r, ['hạn chót (due date)', 'hạn chót', 'due date', 'due_date', 'due', 'deadline', 'hạn']);
 
         const normKey = cardTitle.toLowerCase().trim();
-        let checklists = cardChecklistsMap[normKey] ? [...cardChecklistsMap[normKey]] : [];
+        const checklists = cardChecklistsMap[normKey] ? [...cardChecklistsMap[normKey]] : [];
 
         // Check if there are checklists in an in-row column (e.g. multiline checklist)
         const rowChecklistText = String(findRowVal(r, ['tiến độ checklist', 'checklist', 'việc cần làm', 'công việc con']) || '').trim();

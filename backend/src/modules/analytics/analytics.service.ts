@@ -2,7 +2,6 @@ import { assertBoardRead } from '../../common/board-access';
 import {
   Injectable,
   NotFoundException,
-  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -144,37 +143,6 @@ export class AnalyticsService {
 
     if (bError || !board) {
       throw new NotFoundException('Không tìm thấy Bảng (Board)');
-    }
-
-    if (board.workspace_id) {
-      const { data: member } = await this.supabase
-        .from('workspace_members')
-        .select('id')
-        .eq('workspace_id', board.workspace_id)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (!member) {
-        const { data: workspace } = await this.supabase
-          .from('workspaces')
-          .select('owner_id')
-          .eq('id', board.workspace_id)
-          .maybeSingle();
-
-        if (workspace?.owner_id !== userId) {
-          // Kiểm tra xem có phải là board member trực tiếp không
-          const { data: bMember } = await this.supabase
-            .from('board_members')
-            .select('id')
-            .eq('board_id', boardId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-          if (!bMember) {
-            throw new ForbiddenException('Bạn không có quyền truy cập bảng này');
-          }
-        }
-      }
     }
 
     return board;

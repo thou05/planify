@@ -154,7 +154,7 @@ export class ActivitiesService {
     if (userId) {
       const { data: card, error: cError } = await this.supabase
         .from('cards')
-        .select('id, list_id, lists:lists(id, board_id, boards:boards(id, workspace_id, workspaces:workspaces(id, owner_id)))')
+        .select('id, list_id, lists:lists(id, board_id, boards:boards(id))')
         .eq('id', cardId)
         .maybeSingle();
 
@@ -162,36 +162,12 @@ export class ActivitiesService {
         throw new NotFoundException('Không tìm thấy Thẻ');
       }
 
-      const board = (card.lists as any)?.boards;
-      const wsOwnerId = board?.workspaces?.owner_id;
-      const boardId = board?.id;
-      await assertBoardRead(this.supabase, boardId, userId);
-      const workspaceId = board?.workspace_id;
-
-      if (wsOwnerId !== userId) {
-        let hasAccess = false;
-        if (boardId) {
-          const { data: bm } = await this.supabase
-            .from('board_members')
-            .select('id')
-            .eq('board_id', boardId)
-            .eq('user_id', userId)
-            .maybeSingle();
-          if (bm) hasAccess = true;
-        }
-        if (!hasAccess && workspaceId) {
-          const { data: wm } = await this.supabase
-            .from('workspace_members')
-            .select('id')
-            .eq('workspace_id', workspaceId)
-            .eq('user_id', userId)
-            .maybeSingle();
-          if (wm) hasAccess = true;
-        }
-        if (!hasAccess) {
-          throw new ForbiddenException('Bạn không có quyền truy cập hoạt động của Thẻ này');
-        }
+      const listData = card.lists as any;
+      const boardId = listData?.board_id || listData?.boards?.id;
+      if (!boardId) {
+        throw new NotFoundException('Không tìm thấy Bảng chứa Thẻ này');
       }
+      await assertBoardRead(this.supabase, boardId, userId);
     }
 
     const safeLimit = Math.min(Math.max(1, Number(limit) || 15), 50);
@@ -229,40 +205,6 @@ export class ActivitiesService {
   async getBoardActivities(boardId: string, userId?: string, limit = 15, page = 1): Promise<ActivityLogItem[]> {
     try {
       if (userId) await assertBoardRead(this.supabase, boardId, userId);
-      if (userId) {
-        const { data: board, error: bError } = await this.supabase
-          .from('boards')
-          .select('id, workspace_id, workspaces:workspaces(id, owner_id)')
-          .eq('id', boardId)
-          .maybeSingle();
-
-        if (bError || !board) {
-          throw new NotFoundException('Không tìm thấy Bảng');
-        }
-
-        const wsOwnerId = (board.workspaces as any)?.owner_id;
-        if (wsOwnerId !== userId) {
-          const { data: bm } = await this.supabase
-            .from('board_members')
-            .select('id')
-            .eq('board_id', boardId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-          if (!bm) {
-            const { data: wm } = await this.supabase
-              .from('workspace_members')
-              .select('id')
-              .eq('workspace_id', board.workspace_id)
-              .eq('user_id', userId)
-              .maybeSingle();
-
-            if (!wm) {
-              throw new ForbiddenException('Bạn không có quyền truy cập hoạt động của Bảng này');
-            }
-          }
-        }
-      }
 
       const safeLimit = Math.min(Math.max(1, Number(limit) || 15), 50);
       const safePage = Math.max(1, Number(page) || 1);

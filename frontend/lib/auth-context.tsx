@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 import { apiClient, ApiError } from './api-client';
 
 export interface User {
@@ -25,7 +26,16 @@ export interface User {
   phone?: string | null;
   theme?: string;
   status: string;
+  has_password?: boolean;
+  google_id?: string | null;
   created_at?: string;
+}
+
+export interface OtpDispatchResponse {
+  message?: string;
+  email?: string;
+  deliveryChannel?: 'smtp' | 'brevo' | 'console';
+  warning?: string;
 }
 
 interface AuthContextType {
@@ -35,9 +45,9 @@ interface AuthContextType {
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   loginWithGoogle: (credential: string) => Promise<void>;
-  sendRegisterOtp: (email: string, name?: string) => Promise<void>;
+  sendRegisterOtp: (email: string, name?: string) => Promise<OtpDispatchResponse>;
   verifyRegisterOtp: (data: { name: string; email: string; password: string; otp: string }) => Promise<void>;
-  forgotPassword: (email: string) => Promise<void>;
+  forgotPassword: (email: string) => Promise<OtpDispatchResponse>;
   resetPassword: (email: string, otp: string, newPassword: string) => Promise<void>;
   logout: () => void;
   refreshUser: () => Promise<void>;
@@ -58,12 +68,37 @@ function getSafeRedirectUrl(): string {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname() || '';
   const [sessionError, setSessionError] = useState('');
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const refreshUser = async () => {
+  const isPublicRoute =
+    pathname === '/' ||
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/register') ||
+    pathname.startsWith('/forgot-password') ||
+    pathname.startsWith('/invite');
+
+  const logout = useCallback(() => {
+    localStorage.removeItem('planify_token');
+    setSessionError('');
+    setToken(null);
+    setUser(null);
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname !== '/' &&
+      !window.location.pathname.startsWith('/login') &&
+      !window.location.pathname.startsWith('/register') &&
+      !window.location.pathname.startsWith('/invite') &&
+      !window.location.pathname.startsWith('/forgot-password')
+    ) {
+      window.location.href = '/login';
+    }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
     setSessionError('');
     const savedToken = localStorage.getItem('planify_token');
     if (!savedToken) {
@@ -98,11 +133,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [logout]);
 
   useEffect(() => {
-    refreshUser();
-  }, []);
+    void refreshUser();
+  }, [refreshUser]);
 
   const login = async (email: string, password: string) => {
     const res = await apiClient<{ user: User; accessToken: string }>('/auth/login', {
@@ -111,6 +146,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (res.data?.accessToken) {
       localStorage.setItem('planify_token', res.data.accessToken);
+      setSessionError('');
       setToken(res.data.accessToken);
       setUser(res.data.user);
     }
@@ -123,12 +159,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (res.data?.accessToken) {
       localStorage.setItem('planify_token', res.data.accessToken);
+      setSessionError('');
       setToken(res.data.accessToken);
       setUser(res.data.user);
     }
   };
 
-  const loginWithGoogle = async (credential: string) => {
+  const loginWithGoogle = useCallback(async (credential: string) => {
     const res = await apiClient<{ user: User; accessToken?: string; token?: string }>('/auth/google', {
       data: { credential },
     });
@@ -136,6 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const authToken = res.data?.accessToken || res.data?.token;
     if (authToken) {
       localStorage.setItem('planify_token', authToken);
+      setSessionError('');
       setToken(authToken);
       if (res.data?.user) {
         setUser(res.data.user);
@@ -144,12 +182,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         window.location.href = getSafeRedirectUrl();
       }
     }
-  };
+  }, []);
 
-  const sendRegisterOtp = async (email: string, name?: string) => {
-    await apiClient('/auth/send-register-otp', {
+  const sendRegisterOtp = async (email: string, name?: string): Promise<OtpDispatchResponse> => {
+    const res = await apiClient<OtpDispatchResponse>('/auth/send-register-otp', {
       data: { email, name },
     });
+    return res.data || {};
   };
 
   const verifyRegisterOtp = async (data: { name: string; email: string; password: string; otp: string }) => {
@@ -160,20 +199,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const authToken = res.data?.accessToken || res.data?.token;
     if (authToken) {
       localStorage.setItem('planify_token', authToken);
+      setSessionError('');
       setToken(authToken);
       if (res.data?.user) {
         setUser(res.data.user);
       }
-      if (typeof window !== 'undefined') {
-        window.location.href = getSafeRedirectUrl();
-      }
     }
   };
 
-  const forgotPassword = async (email: string) => {
-    await apiClient('/auth/forgot-password', {
+  const forgotPassword = async (email: string): Promise<OtpDispatchResponse> => {
+    const res = await apiClient<OtpDispatchResponse>('/auth/forgot-password', {
       data: { email },
     });
+    return res.data || {};
   };
 
   const resetPassword = async (email: string, otp: string, newPassword: string) => {
@@ -184,33 +222,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const authToken = res.data?.accessToken || res.data?.token;
     if (authToken) {
       localStorage.setItem('planify_token', authToken);
+      setSessionError('');
       setToken(authToken);
       if (res.data?.user) {
         setUser(res.data.user);
-      }
-      if (typeof window !== 'undefined') {
-        window.location.href = getSafeRedirectUrl();
       }
     }
   };
 
   const updateUser = (data: Partial<User>) => {
     setUser((prev) => (prev ? { ...prev, ...data } : null));
-  };
-
-  const logout = () => {
-    localStorage.removeItem('planify_token');
-    setToken(null);
-    setUser(null);
-    if (
-      typeof window !== 'undefined' &&
-      !window.location.pathname.startsWith('/login') &&
-      !window.location.pathname.startsWith('/register') &&
-      !window.location.pathname.startsWith('/invite') &&
-      !window.location.pathname.startsWith('/forgot-password')
-    ) {
-      window.location.href = '/login';
-    }
   };
 
   return (
@@ -231,16 +252,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateUser,
       }}
     >
-      {sessionError ? (
-        <div role="alert" className="m-6 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-slate-900">
-          {sessionError}
+      {sessionError && !isPublicRoute ? (
+        <div
+          role="alert"
+          className="m-6 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 text-sm text-slate-900 dark:text-amber-100 flex flex-wrap items-center gap-x-4 gap-y-2"
+        >
+          <span>{sessionError}</span>
           <button
-            className="ml-4 underline"
+            type="button"
+            className="underline font-medium cursor-pointer"
             onClick={() => {
               void refreshUser();
             }}
           >
             Thử lại
+          </button>
+          <button
+            type="button"
+            className="underline font-medium text-rose-700 dark:text-rose-400 cursor-pointer"
+            onClick={() => {
+              localStorage.removeItem('planify_token');
+              setToken(null);
+              setUser(null);
+              setSessionError('');
+              if (typeof window !== 'undefined') {
+                window.location.href = '/login';
+              }
+            }}
+          >
+            Đăng xuất
           </button>
         </div>
       ) : (

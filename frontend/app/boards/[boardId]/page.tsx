@@ -161,7 +161,7 @@ export default function BoardDetailPage({
 
   useEffect(() => {
     if (shell?.registerRefreshHandler) {
-      return shell.registerRefreshHandler(fetchBoard);
+      return shell.registerRefreshHandler(() => void fetchBoard(true));
     }
   }, [shell, boardId]);
 
@@ -510,6 +510,7 @@ export default function BoardDetailPage({
   const [draggedListId, setDraggedListId] = useState<string | null>(null);
   const [listInsertTarget, setListInsertTarget] = useState<string | null>(null);
   const boardReadVersion = useRef(0);
+  const boardFetchSeqRef = useRef(0);
   const pendingDragSaves = useRef(0);
   const lastFetchedWorkspaceIdRef = useRef<string | null>(null);
   const [isPersistingDrag, setIsPersistingDrag] = useState(false);
@@ -898,11 +899,20 @@ export default function BoardDetailPage({
   }, [board, filteredLists]);
 
   const fetchBoard = async (silent = false) => {
+    const fetchSeq = ++boardFetchSeqRef.current;
     const version = boardReadVersion.current;
     try {
       if (!silent) setIsLoading(true);
       const res = await apiClient<any>(`/boards/${boardId}`);
-      if (version !== boardReadVersion.current || pendingDragSaves.current > 0 || draggedListIdRef.current || draggedCardRef.current) return;
+      if (
+        version !== boardReadVersion.current ||
+        fetchSeq !== boardFetchSeqRef.current ||
+        pendingDragSaves.current > 0 ||
+        draggedListIdRef.current ||
+        draggedCardRef.current
+      ) {
+        return;
+      }
       if (res.success && res.data) {
         setBoard(res.data);
         setAccessDenied(null);
@@ -921,10 +931,20 @@ export default function BoardDetailPage({
         setAccessDenied(res.message || 'Không tìm thấy hoặc bạn không có quyền truy cập vào Bảng này.');
       }
     } catch (err: any) {
-      if (version !== boardReadVersion.current || pendingDragSaves.current > 0 || draggedListIdRef.current || draggedCardRef.current) return;
+      if (
+        version !== boardReadVersion.current ||
+        fetchSeq !== boardFetchSeqRef.current ||
+        pendingDragSaves.current > 0 ||
+        draggedListIdRef.current ||
+        draggedCardRef.current
+      ) {
+        return;
+      }
       setAccessDenied(err?.message || 'Bạn không có quyền truy cập vào Bảng này hoặc đã bị xóa khỏi nhóm.');
     } finally {
-      if (!silent) setIsLoading(false);
+      if (fetchSeq === boardFetchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -1346,9 +1366,16 @@ export default function BoardDetailPage({
           if (!prev?.lists) return prev;
           const exists = prev.lists.some((l: any) => l.id === payload.list.id);
           if (exists) return prev;
+          const nextLists = [
+            ...prev.lists,
+            { ...payload.list, cards: Array.isArray(payload.list.cards) ? payload.list.cards : [] },
+          ].sort(
+            (a: any, b: any) =>
+              (a.position ?? 0) - (b.position ?? 0) || String(a.id).localeCompare(String(b.id)),
+          );
           return {
             ...prev,
-            lists: [...prev.lists, payload.list],
+            lists: nextLists,
           };
         });
       })
@@ -1606,6 +1633,31 @@ export default function BoardDetailPage({
   };
 
   // 1. LIST ACTIONS
+  const mergeCreatedList = (createdList: any) => {
+    if (!createdList?.id) return;
+    const normalizedList = {
+      ...createdList,
+      cards: Array.isArray(createdList.cards) ? createdList.cards : [],
+    };
+    boardReadVersion.current += 1;
+    setBoard((prev: any) => {
+      if (!prev) return prev;
+      const prevLists = Array.isArray(prev.lists) ? prev.lists : [];
+      const exists = prevLists.some((l: any) => l.id === normalizedList.id);
+      const nextLists = exists
+        ? prevLists.map((l: any) => (l.id === normalizedList.id ? { ...l, ...normalizedList } : l))
+        : [...prevLists, normalizedList];
+      nextLists.sort(
+        (a: any, b: any) =>
+          (a.position ?? 0) - (b.position ?? 0) || String(a.id).localeCompare(String(b.id)),
+      );
+      return {
+        ...prev,
+        lists: nextLists,
+      };
+    });
+  };
+
   const handleCreateInlineList = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = inlineListTitle.trim();
@@ -1613,13 +1665,16 @@ export default function BoardDetailPage({
 
     try {
       setIsSubmittingList(true);
-      await apiClient(`/boards/${boardId}/lists`, {
+      const res = await apiClient<any>(`/boards/${boardId}/lists`, {
         method: 'POST',
         data: { title: trimmed },
       });
       setInlineListTitle('');
       setIsAddingListInline(false);
-      await fetchBoard();
+      if (res?.data?.id) {
+        mergeCreatedList(res.data);
+      }
+      void fetchBoard(true);
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể tạo danh sách', variant: 'error' });
     } finally {
@@ -1675,7 +1730,7 @@ export default function BoardDetailPage({
       });
       if (res.success) {
         setIsBoardMenuOpen(false);
-        fetchBoard();
+        void fetchBoard(true);
       }
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể lưu trữ Bảng', variant: 'error' });
@@ -1688,7 +1743,7 @@ export default function BoardDetailPage({
         method: 'POST',
       });
       if (res.success) {
-        fetchBoard();
+        void fetchBoard(true);
       }
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể khôi phục Bảng', variant: 'error' });
@@ -1920,7 +1975,7 @@ export default function BoardDetailPage({
         data: { title: newTitle },
       });
     } catch (err: any) {
-      await fetchBoard();
+      await fetchBoard(true);
       console.error('Lỗi cập nhật tên thẻ:', err);
     }
   };
@@ -1982,6 +2037,7 @@ export default function BoardDetailPage({
       void fetchBoard(true);
       return;
     }
+    boardReadVersion.current += 1;
     setBoard((prev: any) => {
       if (!prev?.lists) return prev;
       return {
@@ -2216,9 +2272,9 @@ export default function BoardDetailPage({
       >
         {/* Archived Banner Warning */}
         {board?.is_archived && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-6 py-2.5 flex items-center justify-between gap-4 z-20 text-amber-900 text-xs font-semibold">
+          <div className="bg-amber-500/15 dark:bg-amber-950/80 border-b border-amber-500/30 dark:border-amber-800 px-6 py-2.5 flex items-center justify-between gap-4 z-20 text-amber-900 dark:text-amber-200 text-xs font-semibold">
             <div className="flex items-center gap-2">
-              <Archive className="w-4 h-4 text-amber-600 shrink-0" />
+              <Archive className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span>
                 Bảng này đang ở trạng thái <strong>Lưu trữ (Archived)</strong>. Các tính năng chỉnh sửa bị vô hiệu hóa.
               </span>
@@ -2881,18 +2937,18 @@ export default function BoardDetailPage({
 
         {/* Viewer Action Bar */}
         {isViewer && !board?.is_archived && (
-          <div className="bg-gradient-to-r from-blue-50/95 via-indigo-50/90 to-sky-50/95 border-b border-blue-200/60 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 z-15 backdrop-blur-xs transition-all shadow-2xs">
-            <div className="flex items-center gap-2.5 text-xs text-slate-700">
-              <div className="w-6 h-6 rounded-md bg-blue-100 flex items-center justify-center shrink-0 text-blue-600">
+          <div className="bg-gradient-to-r from-blue-50/95 via-indigo-50/90 to-sky-50/95 dark:from-slate-900/95 dark:via-blue-950/80 dark:to-slate-900/95 border-b border-blue-200/60 dark:border-blue-800/60 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 z-15 backdrop-blur-xs transition-all shadow-2xs">
+            <div className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+              <div className="w-6 h-6 rounded-md bg-blue-100 dark:bg-blue-900/60 flex items-center justify-center shrink-0 text-blue-600 dark:text-blue-400">
                 <Eye className="w-3.5 h-3.5" />
               </div>
               <div>
-                <span className="font-semibold text-slate-900">Chế độ xem:</span>{' '}
-                <span className="text-slate-600">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">Chế độ xem:</span>{' '}
+                <span className="text-slate-600 dark:text-slate-300">
                   Bạn đang xem bảng này với quyền Chỉ xem (Viewer).
                 </span>
                 {editorActionMessage && (
-                  <span className="ml-2 font-medium text-emerald-600 animate-in fade-in">
+                  <span className="ml-2 font-medium text-emerald-600 dark:text-emerald-400 animate-in fade-in">
                     • {editorActionMessage}
                   </span>
                 )}
@@ -2921,8 +2977,8 @@ export default function BoardDetailPage({
                   <span>Tham gia làm Biên tập viên</span>
                 </button>
               ) : hasPendingEditorRequest ? (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-amber-800 bg-amber-100/80 border border-amber-300/70 select-none">
-                  <Clock className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-800/70 select-none">
+                  <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse" />
                   <span>Đã gửi yêu cầu quyền Biên tập (Đang chờ Admin duyệt)</span>
                 </div>
               ) : (
@@ -2930,13 +2986,13 @@ export default function BoardDetailPage({
                   type="button"
                   onClick={handleRequestEditor}
                   disabled={isSubmittingEditorAction}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 active:scale-98 transition-all shadow-2xs hover:shadow-xs cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 active:scale-98 transition-all shadow-2xs hover:shadow-xs cursor-pointer disabled:opacity-60"
                   title="Gửi yêu cầu tới Quản trị viên Bảng để được cấp quyền Biên tập viên"
                 >
                   {isSubmittingEditorAction ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500 dark:text-slate-400" />
                   ) : (
-                    <Edit3 className="w-3.5 h-3.5 text-slate-600" />
+                    <Edit3 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
                   )}
                   <span>Yêu cầu quyền Biên tập viên</span>
                 </button>
@@ -3042,7 +3098,7 @@ export default function BoardDetailPage({
                     {isAddingListInline ? (
                       <form
                         onSubmit={handleCreateInlineList}
-                        className="p-3 bg-[#f1f5f9] border border-slate-200 rounded-lg space-y-2 animate-in fade-in duration-100"
+                        className="p-3 bg-[#f1f5f9] dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2 animate-in fade-in duration-100"
                       >
                         <input
                           ref={addListInputRef}
@@ -3050,7 +3106,7 @@ export default function BoardDetailPage({
                           value={inlineListTitle}
                           onChange={(e) => setInlineListTitle(e.target.value)}
                           placeholder="Nhập tên danh sách mới..."
-                          className="w-full text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-md p-2 focus:outline-none focus:border-[#87ceeb]"
+                          className="w-full text-xs font-medium text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:border-[#87ceeb] dark:placeholder:text-slate-500"
                         />
                         <div className="flex items-center gap-1.5">
                           <button
@@ -3066,7 +3122,7 @@ export default function BoardDetailPage({
                               setIsAddingListInline(false);
                               setInlineListTitle('');
                             }}
-                            className="p-1 text-slate-500 hover:text-slate-800 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
+                            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
                             title="Hủy"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -3076,7 +3132,7 @@ export default function BoardDetailPage({
                     ) : (
                       <button
                         onClick={() => setIsAddingListInline(true)}
-                        className="w-full p-3 bg-white/70 hover:bg-white border border-dashed border-slate-300 hover:border-slate-400 rounded-lg flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
+                        className="w-full p-3 bg-white/70 dark:bg-slate-800/70 hover:bg-white dark:hover:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-600 hover:border-slate-400 dark:hover:border-slate-500 rounded-lg flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
                         <span>Thêm Danh sách khác</span>
@@ -3140,7 +3196,12 @@ export default function BoardDetailPage({
         isOpen={isCreateListOpen}
         boardId={boardId}
         onClose={() => setIsCreateListOpen(false)}
-        onCreated={() => fetchBoard()}
+        onCreated={(newList) => {
+          if (newList?.id) {
+            mergeCreatedList(newList);
+          }
+          void fetchBoard(true);
+        }}
       />
 
       <ShareBoardModal
@@ -3150,14 +3211,14 @@ export default function BoardDetailPage({
         currentUserId={user?.id}
         activeUserIds={activeUserIds}
         onClose={() => setIsShareOpen(false)}
-        onUpdated={() => fetchBoard()}
+        onUpdated={() => void fetchBoard(true)}
       />
 
       <EditBoardModal
         isOpen={isEditOpen}
         board={board}
         onClose={() => setIsEditOpen(false)}
-        onUpdated={() => fetchBoard()}
+        onUpdated={() => void fetchBoard(true)}
         onOpenAppearance={() => setIsAppearanceOpen(true)}
       />
 
@@ -3198,19 +3259,19 @@ export default function BoardDetailPage({
           if (targetId && targetId !== boardId) {
             router.push(`/boards/${targetId}`);
           } else {
-            fetchBoard();
+            void fetchBoard(true);
           }
         }}
       />
 
       {/* Confirmation Modal for Visibility Change */}
       {confirmingVisibility && (
-        <div className="fixed inset-0 z-80 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-sm bg-white rounded-xl shadow-2xl border border-slate-200 p-5 sm:p-6 relative animate-in zoom-in-95 duration-150 space-y-4">
+        <div className="fixed inset-0 z-80 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/70 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 relative animate-in zoom-in-95 duration-150 space-y-4">
             <button
               type="button"
               onClick={() => setConfirmingVisibility(null)}
-              className="absolute top-3.5 right-3.5 p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="absolute top-3.5 right-3.5 p-1 rounded-md text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -3219,10 +3280,10 @@ export default function BoardDetailPage({
               <div
                 className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
                   confirmingVisibility === 'PRIVATE'
-                    ? 'bg-rose-100 text-rose-600'
+                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
                     : confirmingVisibility === 'PUBLIC'
-                    ? 'bg-emerald-100 text-emerald-600'
-                    : 'bg-[#ffc0cb]/30 text-[#d86969]'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[#ffc0cb]/30 dark:bg-rose-950/40 text-[#d86969] dark:text-[#f28d8d]'
                 }`}
               >
                 {confirmingVisibility === 'PRIVATE' ? (
@@ -3234,20 +3295,20 @@ export default function BoardDetailPage({
                 )}
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   {confirmingVisibility === 'PRIVATE'
                     ? 'Đổi sang Riêng tư (Private)?'
                     : confirmingVisibility === 'PUBLIC'
                     ? 'Đổi sang Công khai (Public)?'
                     : 'Đổi sang Không gian làm việc?'}
                 </h3>
-                <p className="text-[11px] text-slate-500 font-medium">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
                   Xác nhận thay đổi quyền hiển thị của Bảng
                 </p>
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {confirmingVisibility === 'PRIVATE' && (
                 <span>
                   Chỉ những thành viên <strong>được mời trực tiếp</strong> vào Bảng mới có thể xem và truy cập. Các thành viên khác trong Workspace sẽ không thể thấy hoặc mở bảng này nữa.
@@ -3270,7 +3331,7 @@ export default function BoardDetailPage({
                 type="button"
                 onClick={() => setConfirmingVisibility(null)}
                 disabled={isUpdatingVisibility}
-                className="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+                className="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Hủy
               </button>
@@ -3329,7 +3390,7 @@ export default function BoardDetailPage({
         list={copyingList}
         isOpen={!!copyingList}
         onClose={() => setCopyingList(null)}
-        onCopied={() => fetchBoard()}
+        onCopied={() => void fetchBoard(true)}
       />
 
       {/* 4. Move List Modal */}
@@ -3339,7 +3400,7 @@ export default function BoardDetailPage({
         boardLists={board?.lists || []}
         isOpen={!!movingList}
         onClose={() => setMovingList(null)}
-        onMoved={() => fetchBoard()}
+        onMoved={() => void fetchBoard(true)}
       />
 
       {/* 5. Move All Cards Modal */}
@@ -3348,7 +3409,7 @@ export default function BoardDetailPage({
         boardLists={board?.lists || []}
         isOpen={!!movingCardsList}
         onClose={() => setMovingCardsList(null)}
-        onMoved={() => fetchBoard()}
+        onMoved={() => void fetchBoard(true)}
       />
 
       {/* 6. Move Single Card Modal */}
@@ -3357,7 +3418,7 @@ export default function BoardDetailPage({
         boardLists={board?.lists || []}
         isOpen={!!movingCard}
         onClose={() => setMovingCard(null)}
-        onMoved={() => fetchBoard()}
+        onMoved={() => void fetchBoard(true)}
       />
 
       {/* 7. Copy Single Card Modal */}
@@ -3366,7 +3427,7 @@ export default function BoardDetailPage({
         boardLists={board?.lists || []}
         isOpen={!!copyingCard}
         onClose={() => setCopyingCard(null)}
-        onCopied={() => fetchBoard()}
+        onCopied={() => void fetchBoard(true)}
       />
 
       {/* AI DAILY STANDUP & SUMMARY MODAL */}
@@ -3378,27 +3439,27 @@ export default function BoardDetailPage({
             onClick={() => setIsAiStandupOpen(false)}
           />
 
-          <div className="relative w-full max-w-2xl bg-white rounded-lg shadow-lg border border-slate-300 overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[88vh]">
+          <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-lg shadow-lg border border-slate-300 dark:border-slate-700 overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[88vh]">
             {/* Header */}
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-white text-slate-900">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-md bg-[#f28d8d] text-white flex items-center justify-center shadow-2xs">
                   <Sparkles className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <span>AI Daily Standup & Báo Cáo Tiến Độ</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded-xs bg-[#ffc0cb]/30 text-[#d86969] border border-[#ffc0cb]/80 font-mono">Gemini 3.6 Flash</span>
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-xs bg-[#ffc0cb]/30 dark:bg-rose-950/50 text-[#d86969] dark:text-[#f28d8d] border border-[#ffc0cb]/80 dark:border-rose-800/60 font-mono">Gemini 3.6 Flash</span>
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    Bảng: <strong className="text-slate-800">{board?.name}</strong> • Tổng hợp từ trạng thái thẻ & hoạt động
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Bảng: <strong className="text-slate-800 dark:text-slate-200">{board?.name}</strong> • Tổng hợp từ trạng thái thẻ & hoạt động
                   </p>
                 </div>
               </div>
 
               <button
                 onClick={() => setIsAiStandupOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3406,21 +3467,21 @@ export default function BoardDetailPage({
 
             {/* Metrics Ribbon */}
             {aiStandupData && (
-              <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex items-center gap-4">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-slate-500">Tổng số thẻ:</span>
-                    <span className="font-mono font-bold text-slate-900 bg-white px-1.5 py-0.2 rounded-xs border border-slate-200">
+                    <span className="text-slate-500 dark:text-slate-400">Tổng số thẻ:</span>
+                    <span className="font-mono font-bold text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-800 px-1.5 py-0.2 rounded-xs border border-slate-200 dark:border-slate-700">
                       {aiStandupData.totalCards ?? 0}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-slate-500">Đã hoàn thành:</span>
-                    <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded-xs border border-emerald-200">
+                    <span className="text-slate-500 dark:text-slate-400">Đã hoàn thành:</span>
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.2 rounded-xs border border-emerald-200 dark:border-emerald-800/60">
                       {aiStandupData.completedCards ?? 0}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500">
                     <Clock className="w-3.5 h-3.5" />
                     <span>Tạo lúc: {aiStandupData.generatedAt ? new Date(aiStandupData.generatedAt).toLocaleTimeString('vi-VN') : 'Vừa xong'}</span>
                   </div>
@@ -3429,7 +3490,7 @@ export default function BoardDetailPage({
                 <button
                   onClick={handleGenerateDailyStandup}
                   disabled={isLoadingAiStandup}
-                  className="text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200/60 px-2 py-1 rounded-md flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                  className="text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-700/60 px-2 py-1 rounded-md flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                   title="Tạo lại báo cáo mới nhất"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAiStandup ? 'animate-spin' : ''}`} />
@@ -3442,16 +3503,16 @@ export default function BoardDetailPage({
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
               {isLoadingAiStandup ? (
                 <div className="py-14 flex flex-col items-center justify-center text-center space-y-3">
-                  <div className="w-10 h-10 rounded-full border-2 border-slate-200 border-t-[#f28d8d] animate-spin" />
+                  <div className="w-10 h-10 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-[#f28d8d] animate-spin" />
                   <div className="space-y-1">
-                    <h4 className="text-xs font-bold text-slate-800">Gemini đang phân tích dữ liệu Bảng...</h4>
-                    <p className="text-[11px] text-slate-500 max-w-sm">
+                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">Gemini đang phân tích dữ liệu Bảng...</h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-sm">
                       Đang đọc danh sách thẻ, tiến độ hoàn thành và lịch sử 25 hoạt động gần đây nhất để tạo báo cáo Daily Standup.
                     </p>
                   </div>
                 </div>
               ) : aiStandupError ? (
-                <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-xs space-y-2">
+                <div className="p-3 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-xs space-y-2">
                   <div className="flex items-center gap-2 font-bold">
                     <AlertCircle className="w-4 h-4" />
                     <span>Không thể tạo báo cáo AI</span>
@@ -3465,12 +3526,12 @@ export default function BoardDetailPage({
                   </button>
                 </div>
               ) : aiStandupData?.reportMarkdown ? (
-                <div className="bg-white p-4 rounded-md border border-slate-200">
+                <div className="bg-white dark:bg-slate-800/50 p-4 rounded-md border border-slate-200 dark:border-slate-700">
                   <MarkdownRenderer content={aiStandupData.reportMarkdown} />
                 </div>
               ) : (
-                <div className="py-10 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-3">
-                  <FileText className="w-8 h-8 text-slate-400" />
+                <div className="py-10 text-center text-slate-500 dark:text-slate-400 text-xs flex flex-col items-center justify-center gap-3">
+                  <FileText className="w-8 h-8 text-slate-400 dark:text-slate-500" />
                   <p>Bấm nút bên dưới để tạo báo cáo Daily Standup tự động.</p>
                   <button
                     onClick={handleGenerateDailyStandup}
@@ -3483,7 +3544,7 @@ export default function BoardDetailPage({
             </div>
 
             {/* Footer */}
-            <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               {aiStandupData?.reportMarkdown ? (
                 <div className="flex items-center gap-2 flex-wrap">
                   {/* Button 1: Copy for Zalo (Clean, formatted memo) */}
@@ -3514,19 +3575,19 @@ export default function BoardDetailPage({
                     onClick={handleCopyMarkdown}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md flex items-center gap-1.5 transition-colors cursor-pointer border ${
                       copyMode === 'markdown'
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                     }`}
                     title="Sao chép định dạng Markdown gốc cho Slack, Notion hoặc Discord"
                   >
                     {copyMode === 'markdown' ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                         <span>Đã sao chép Markdown!</span>
                       </>
                     ) : (
                       <>
-                        <FileText className="w-3.5 h-3.5 text-slate-500" />
+                        <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                         <span>Sao chép Markdown (Slack)</span>
                       </>
                     )}
@@ -3536,7 +3597,7 @@ export default function BoardDetailPage({
 
               <button
                 onClick={() => setIsAiStandupOpen(false)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
               >
                 Đóng
               </button>
@@ -3827,7 +3888,7 @@ export default function BoardDetailPage({
           boardId={boardId}
           isOpen={isCustomFieldsModalOpen}
           onClose={() => setIsCustomFieldsModalOpen(false)}
-          onFieldsChange={fetchBoard}
+          onFieldsChange={() => void fetchBoard(true)}
         />
       )}
 

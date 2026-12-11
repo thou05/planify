@@ -146,7 +146,7 @@ export default function BoardScheduleView({
     const startTimestamp = baseDate.getTime();
     const dayMs = 24 * 60 * 60 * 1000;
 
-    let cardStart = card.start_date
+    const cardStart = card.start_date
       ? new Date(card.start_date).getTime()
       : card.due_date
       ? new Date(card.due_date).getTime() - dayMs

@@ -210,7 +210,7 @@ export function formatReportForZalo(markdown: string): string {
   return markdown
     .split('\n')
     .map((rawLine) => {
-      let line = rawLine.trim();
+      const line = rawLine.trim();
 
       // Heading 1 & 2
       if (line.startsWith('# ') || line.startsWith('## ')) {

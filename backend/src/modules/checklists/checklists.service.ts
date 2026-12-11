@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateChecklistDto } from './dto/create-checklist.dto';
@@ -15,6 +16,8 @@ import { AutomationsService } from '../automations/automations.service';
 
 @Injectable()
 export class ChecklistsService {
+  private readonly logger = new Logger(ChecklistsService.name);
+
   constructor(
     private readonly supabase: SupabaseService,
     private readonly activitiesService: ActivitiesService,
@@ -205,13 +208,23 @@ export class ChecklistsService {
   private async resolveChecklistUserId(boardId: string, memberIdOrUserId: string): Promise<string> {
     if (!memberIdOrUserId) return '';
 
-    // 1. Kiểm tra xem đã là ID của board_members hay user_id trong bảng chưa
-    const { data: bmById } = await this.supabase
+    // 1. Kiểm tra xem đã là ID của board_members hay user_id trong bảng chưa (tách 2 query .eq an toàn)
+    let { data: bmById } = await this.supabase
       .from('board_members')
       .select('id, user_id, role')
       .eq('board_id', boardId)
-      .or(`id.eq.${memberIdOrUserId},user_id.eq.${memberIdOrUserId}`)
+      .eq('id', memberIdOrUserId)
       .maybeSingle();
+
+    if (!bmById) {
+      const { data: bmByUserId } = await this.supabase
+        .from('board_members')
+        .select('id, user_id, role')
+        .eq('board_id', boardId)
+        .eq('user_id', memberIdOrUserId)
+        .maybeSingle();
+      bmById = bmByUserId;
+    }
 
     if (bmById) {
       if (bmById.role === 'VIEWER') {
@@ -365,11 +378,13 @@ export class ChecklistsService {
     }
 
     const cardId = (item.checklist as any)?.card_id;
-    let bId: string | undefined;
-    if (cardId) {
-      const access = await this.verifyCardAccess(cardId, userId);
-      bId = access.boardId;
+    if (!cardId) {
+      throw new NotFoundException('Không tìm thấy thẻ chứa mục công việc');
     }
+
+    const access = await this.verifyCardAccess(cardId, userId);
+    const bId: string | undefined = access.boardId;
+    const workspaceId: string | undefined = access.workspaceId;
 
     const updatePayload: Record<string, any> = {};
     if (dto.content !== undefined) updatePayload.content = dto.content.trim();
@@ -433,16 +448,21 @@ export class ChecklistsService {
       throw new BadRequestException(error?.message || 'Không thể cập nhật mục công việc');
     }
 
-    if (cardId && dto.is_completed !== undefined) {
-      const { workspaceId } = await this.verifyCardAccess(cardId, userId);
-      if (workspaceId) {
-        await this.activitiesService.logActivity({
+    if (cardId && dto.is_completed !== undefined && workspaceId) {
+      void this.activitiesService
+        .logActivity({
           workspaceId,
           userId,
-          action: dto.is_completed ? `đã hoàn thành "${updated.content || 'công việc'}"` : `đã mở lại "${updated.content || 'công việc'}"`,
+          action: dto.is_completed
+            ? `đã hoàn thành "${updated.content || 'công việc'}"`
+            : `đã mở lại "${updated.content || 'công việc'}"`,
           targetType: `card:${cardId}`,
-        });
-      }
+        })
+        .catch((err) =>
+          this.logger.warn(
+            `Không thể ghi lịch sử hoạt động checklist cho card ${cardId}: ${err?.message || err}`,
+          ),
+        );
     }
 
     if (bId && cardId) {
@@ -489,11 +509,12 @@ export class ChecklistsService {
     }
 
     const cardId = (item.checklist as any)?.card_id;
-    let bId: string | undefined;
-    if (cardId) {
-      const access = await this.verifyCardAccess(cardId, userId);
-      bId = access.boardId;
+    if (!cardId) {
+      throw new NotFoundException('Không tìm thấy thẻ chứa mục công việc');
     }
+
+    const access = await this.verifyCardAccess(cardId, userId);
+    const bId: string | undefined = access.boardId;
 
     const { error } = await this.supabase.from('checklist_items').delete().eq('id', id);
 

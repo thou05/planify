@@ -18,6 +18,11 @@ async function bootstrap() {
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  const allowedOriginSuffixes = (process.env.CORS_ALLOWED_SUFFIXES || '')
+    .split(',')
+    .map((suffix) => suffix.trim().toLowerCase())
+    .filter(Boolean);
+
   app.enableCors({
     origin: (origin, callback) => {
       // Cho phép requests không có origin (curl, postman, mobile apps, uptime bots)
@@ -28,9 +33,21 @@ async function bootstrap() {
         return callback(null, true);
       }
 
-      // Cho phép tất cả subdomain vercel.app (cho cả production và preview branch)
-      if (origin.endsWith('.vercel.app')) {
-        return callback(null, true);
+      // Chỉ cho phép suffix tên miền được cấu hình rõ ràng qua CORS_ALLOWED_SUFFIXES
+      if (allowedOriginSuffixes.length > 0) {
+        try {
+          const parsedUrl = new URL(origin);
+          const hostname = parsedUrl.hostname.toLowerCase();
+          const matchesSuffix = allowedOriginSuffixes.some((suffix) => {
+            const normalized = suffix.startsWith('.') ? suffix : `.${suffix}`;
+            return hostname.endsWith(normalized);
+          });
+          if (matchesSuffix) {
+            return callback(null, true);
+          }
+        } catch {
+          // Invalid origin URL -> reject
+        }
       }
 
       return callback(new Error(`Origin ${origin} not allowed by CORS`), false);
