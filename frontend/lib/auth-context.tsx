@@ -34,7 +34,7 @@ export interface User {
 export interface OtpDispatchResponse {
   message?: string;
   email?: string;
-  deliveryChannel?: 'smtp' | 'console';
+  deliveryChannel?: 'smtp' | 'brevo' | 'console';
   warning?: string;
 }
 

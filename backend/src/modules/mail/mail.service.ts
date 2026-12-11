@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -19,7 +15,7 @@ export interface SendMailOptions {
 
 export interface SendMailResult {
   success: boolean;
-  deliveryChannel: 'smtp' | 'console';
+  deliveryChannel: 'smtp' | 'brevo' | 'console';
   message: string;
   warning?: string;
 }
@@ -28,6 +24,9 @@ export interface SendMailResult {
 export class MailService {
   private readonly logger = new Logger(MailService.name);
 
+  private mailProvider = 'smtp';
+  private brevoApiKey = '';
+  private mailFromEmail = '';
   private smtpHost = '';
   private smtpPort = 587;
   private smtpUser = '';
@@ -43,7 +42,11 @@ export class MailService {
 
     this.refreshSmtpConfig();
 
-    if (!this.isSmtpConfigured()) {
+    if (this.mailProvider === 'brevo') {
+      this.logger.log(
+        `📧 Email provider: Brevo HTTPS API (From: ${this.mailFromEmail || 'chưa cấu hình'})`,
+      );
+    } else if (!this.isSmtpConfigured()) {
       this.logger.warn(
         '⚠️ SMTP chưa được cấu hình đầy đủ (thiếu SMTP_HOST, SMTP_USER hoặc SMTP_PASS trong backend/.env). Hệ thống đang dùng Fallback Dev Console Log để hiển thị mã OTP.',
       );
@@ -72,7 +75,9 @@ export class MailService {
         for (const rawLine of content.split(/\r?\n/)) {
           const line = rawLine.trim();
           if (!line || line.startsWith('#')) continue;
-          const match = line.match(/^(SMTP_[A-Z0-9_]+)\s*=\s*(.*)$/);
+          const match = line.match(
+            /^((?:SMTP|MAIL|BREVO)_[A-Z0-9_]+)\s*=\s*(.*)$/,
+          );
           if (match) {
             parsed[match[1]] = this.cleanEnvValue(match[2]);
           }
@@ -104,6 +109,10 @@ export class MailService {
       }
       return fromConfig || fromProcess || fromFile;
     };
+
+    this.mailProvider = (getVal('MAIL_PROVIDER') || 'smtp').toLowerCase();
+    this.brevoApiKey = getVal('BREVO_API_KEY');
+    this.mailFromEmail = getVal('MAIL_FROM_EMAIL');
 
     this.smtpHost = getVal('SMTP_HOST');
     const parsedPort = Number(
@@ -201,7 +210,7 @@ export class MailService {
       email: toEmail,
     });
 
-    return this.sendMailWithFallback({
+    return this.sendOtpEmail({
       to: toEmail,
       subject: `[Planify] Mã xác thực đăng ký tài khoản: ${otp}`,
       html,
@@ -233,7 +242,7 @@ export class MailService {
       email: toEmail,
     });
 
-    return this.sendMailWithFallback({
+    return this.sendOtpEmail({
       to: toEmail,
       subject: `[Planify] Mã xác thực đặt lại mật khẩu: ${otp}`,
       html,
@@ -245,9 +254,9 @@ export class MailService {
   }
 
   /**
-   * Gửi mail qua SMTP socket hoặc tự động fallback sang Dev Console khi chưa cấu hình SMTP ở môi trường dev
+   * Gửi mail OTP qua Brevo HTTPS API hoặc SMTP socket (có fallback Dev Console khi chưa cấu hình SMTP ở môi trường dev)
    */
-  private async sendMailWithFallback(params: {
+  private async sendOtpEmail(params: {
     to: string;
     subject: string;
     html: string;
@@ -258,8 +267,55 @@ export class MailService {
   }): Promise<SendMailResult> {
     const { to, subject, html, text, otp, purpose, recipientName } = params;
 
-    // Nạp lại cấu hình SMTP mới nhất (tránh lỗi sửa backend/.env mà quên restart nest --watch)
+    // Nạp lại cấu hình Mail/SMTP mới nhất (tránh lỗi sửa backend/.env mà quên restart nest --watch)
     this.refreshSmtpConfig();
+
+    if (this.mailProvider === 'brevo') {
+      if (!this.brevoApiKey || !this.mailFromEmail) {
+        throw new ServiceUnavailableException(
+          'Dịch vụ email chưa được cấu hình. Vui lòng liên hệ quản trị viên.',
+        );
+      }
+      try {
+        const cleanTo = this.stripCrlf(to);
+        const cleanSubject = this.stripCrlf(subject);
+        const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'api-key': this.brevoApiKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            sender: { name: 'Planify', email: this.mailFromEmail },
+            to: [{ email: cleanTo }],
+            subject: cleanSubject,
+            htmlContent: html,
+            ...(text ? { textContent: text } : {}),
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) {
+          this.logger.error(`Brevo từ chối email (HTTP ${response.status}).`);
+          throw new Error('Email provider rejected request');
+        }
+        this.logger.log(`✅ Đã gửi email thành công qua Brevo tới: ${cleanTo}`);
+        return {
+          success: true,
+          deliveryChannel: 'brevo',
+          message: 'Mã xác thực OTP đã được gửi đến email của bạn',
+        };
+      } catch {
+        this.logger.error('Không thể gửi email qua Brevo HTTPS API.');
+        throw new ServiceUnavailableException(
+          'Không thể gửi email xác thực lúc này. Vui lòng thử lại sau.',
+        );
+      }
+    }
+
+    if (this.mailProvider !== 'smtp') {
+      throw new ServiceUnavailableException('Nhà cung cấp email không hợp lệ.');
+    }
 
     if (this.isSmtpConfigured()) {
       try {
