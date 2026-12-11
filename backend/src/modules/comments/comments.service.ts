@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
+import { assertBoardWritable } from '../../common/board-access';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { UpdateCommentDto } from './dto/update-comment.dto';
@@ -16,7 +17,11 @@ export class CommentsService {
     private readonly activitiesService: ActivitiesService,
   ) {}
 
-  private async verifyBoardAccess(boardId: string, userId: string) {
+  private async verifyBoardAccess(boardId: string, userId: string, requireWritable = false) {
+    if (requireWritable) {
+      await assertBoardWritable(this.supabase, boardId);
+    }
+
     const { data: board, error } = await this.supabase
       .from('boards')
       .select('id, workspace_id, visibility, workspace:workspaces (owner_id)')
@@ -45,18 +50,26 @@ export class CommentsService {
     }
 
     // 2. Kiểm tra trong workspace_members
-    const { data: wsMember } = await this.supabase
-      .from('workspace_members')
-      .select('id, role')
-      .eq('workspace_id', board.workspace_id)
-      .eq('user_id', userId)
-      .maybeSingle();
+    if (board.workspace_id) {
+      const { data: wsMember } = await this.supabase
+        .from('workspace_members')
+        .select('id, role')
+        .eq('workspace_id', board.workspace_id)
+        .eq('user_id', userId)
+        .maybeSingle();
 
-    if (wsMember) {
-      if (board.visibility === 'PRIVATE') {
-        throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+      if (wsMember) {
+        if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
+          return board;
+        }
+        if (wsMember.role === 'GUEST') {
+          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        }
+        if (board.visibility === 'PRIVATE') {
+          throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+        }
+        return board;
       }
-      return board;
     }
 
     if (board.visibility === 'PUBLIC') {
@@ -66,7 +79,7 @@ export class CommentsService {
     throw new ForbiddenException('Bạn không có quyền truy cập bảng này');
   }
 
-  private async verifyCardAccess(cardId: string, userId: string) {
+  private async verifyCardAccess(cardId: string, userId: string, requireWritable = false) {
     const { data: card, error: cError } = await this.supabase
       .from('cards')
       .select('id, title, list:lists (board_id)')
@@ -78,11 +91,12 @@ export class CommentsService {
     }
 
     const boardId = (card.list as any)?.board_id;
-    let workspaceId = '';
-    if (boardId) {
-      const b = await this.verifyBoardAccess(boardId, userId);
-      workspaceId = b.workspace_id;
+    if (!boardId) {
+      throw new NotFoundException('Không tìm thấy Bảng chứa thẻ này');
     }
+
+    const b = await this.verifyBoardAccess(boardId, userId, requireWritable);
+    const workspaceId = b.workspace_id || '';
 
     return { card, boardId, workspaceId };
   }
@@ -221,7 +235,7 @@ export class CommentsService {
 
   // Thêm bình luận mới và xử lý @mention notifications
   async createComment(cardId: string, userId: string, dto: CreateCommentDto) {
-    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId);
+    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
     const content = dto.content.trim();
 
     if (!content) {
@@ -300,7 +314,7 @@ export class CommentsService {
       throw new ForbiddenException('Bạn chỉ có thể chỉnh sửa bình luận của chính mình');
     }
 
-    const { boardId } = await this.verifyCardAccess(existing.card_id, userId);
+    const { boardId } = await this.verifyCardAccess(existing.card_id, userId, true);
 
     const content = dto.content.trim();
     if (!content) {
@@ -350,12 +364,57 @@ export class CommentsService {
     const boardId = (existing.card as any)?.list?.board_id;
     const isAuthor = existing.user_id === userId;
     if (!isAuthor) {
-      // Nếu không phải tác giả, kiểm tra xem user có phải Admin/Owner của Board không
-      if (boardId) {
-        await this.verifyBoardAccess(boardId, userId);
-      } else {
+      if (!boardId) {
         throw new ForbiddenException('Bạn không có quyền xóa bình luận này');
       }
+
+      const { data: board, error: bError } = await this.supabase
+        .from('boards')
+        .select('id, workspace_id, workspace:workspaces (owner_id)')
+        .eq('id', boardId)
+        .maybeSingle();
+
+      if (bError || !board) {
+        throw new NotFoundException('Không tìm thấy Bảng (Board)');
+      }
+
+      let canDeleteOtherComment = (board.workspace as any)?.owner_id === userId;
+
+      if (!canDeleteOtherComment && board.workspace_id) {
+        const { data: wsMember } = await this.supabase
+          .from('workspace_members')
+          .select('role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (wsMember && (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN')) {
+          canDeleteOtherComment = true;
+        }
+      }
+
+      if (!canDeleteOtherComment) {
+        const { data: boardMember } = await this.supabase
+          .from('board_members')
+          .select('role')
+          .eq('board_id', boardId)
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (boardMember && boardMember.role === 'ADMIN') {
+          canDeleteOtherComment = true;
+        }
+      }
+
+      if (!canDeleteOtherComment) {
+        throw new ForbiddenException(
+          'Chỉ tác giả, Quản trị viên Bảng hoặc Quản trị viên Workspace mới có quyền xóa bình luận này',
+        );
+      }
+    }
+
+    if (boardId) {
+      await assertBoardWritable(this.supabase, boardId);
     }
 
     const { error: delError } = await this.supabase

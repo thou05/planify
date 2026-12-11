@@ -12,15 +12,31 @@ import { MailModule } from '../mail/mail.module';
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
-        secret: configService.get<string>(
-          'JWT_SECRET',
-          'planify_super_secret_jwt_key_2026_modern_kanban',
-        ),
-        signOptions: {
-          expiresIn: (configService.get<string>('JWT_EXPIRATION') || '7d') as any,
-        },
-      }),
+      useFactory: async (configService: ConfigService) => {
+        const isProduction =
+          (configService.get<string>('NODE_ENV') || process.env.NODE_ENV) === 'production';
+        const configuredSecret = (
+          configService.get<string>('JWT_SECRET') ||
+          process.env.JWT_SECRET ||
+          ''
+        ).trim();
+
+        if (isProduction && configuredSecret.length < 16) {
+          throw new Error(
+            'JWT_SECRET must be configured and at least 16 characters long in production',
+          );
+        }
+
+        const secret =
+          configuredSecret || 'planify_super_secret_jwt_key_2026_modern_kanban';
+
+        return {
+          secret,
+          signOptions: {
+            expiresIn: (configService.get<string>('JWT_EXPIRATION') || '7d') as any,
+          },
+        };
+      },
       inject: [ConfigService],
     }),
     MailModule,

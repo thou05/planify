@@ -147,6 +147,30 @@ export class CardsService {
     }
   }
 
+  private sortCardChecklists(card: any) {
+    if (!card || !Array.isArray(card.checklists)) {
+      return card;
+    }
+
+    card.checklists.sort(
+      (a: any, b: any) =>
+        (a.position ?? 0) - (b.position ?? 0) ||
+        String(a.id).localeCompare(String(b.id)),
+    );
+
+    card.checklists.forEach((cl: any) => {
+      if (Array.isArray(cl?.items)) {
+        cl.items.sort(
+          (a: any, b: any) =>
+            (a.position ?? 0) - (b.position ?? 0) ||
+            String(a.id).localeCompare(String(b.id)),
+        );
+      }
+    });
+
+    return card;
+  }
+
   async findById(cardId: string, userId: string) {
     let { data: card, error } = await this.supabase
       .from('cards')
@@ -274,7 +298,7 @@ export class CardsService {
       await this.verifyBoardAccess(boardId, userId, false);
     }
 
-    return card;
+    return this.sortCardChecklists(card);
   }
 
   async update(cardId: string, userId: string, dto: UpdateCardDto) {
@@ -389,6 +413,8 @@ export class CardsService {
     if (error || !updated) {
       throw new BadRequestException(error?.message || 'Không thể cập nhật thẻ');
     }
+
+    this.sortCardChecklists(updated);
 
     const { data: bInfo } = await this.supabase
       .from('boards')
@@ -695,6 +721,8 @@ export class CardsService {
     if (error || !sourceCard) {
       throw new NotFoundException('Không tìm thấy thẻ cần sao chép');
     }
+
+    this.sortCardChecklists(sourceCard);
 
     const sourceBoardId = (sourceCard.list as any)?.board_id;
     await this.verifyBoardAccess(sourceBoardId, userId, true);

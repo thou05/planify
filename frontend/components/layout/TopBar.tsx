@@ -71,6 +71,7 @@ export default function TopBar({
   const userMenuRef = useRef<HTMLDivElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const notificationButtonRef = useRef<HTMLButtonElement>(null);
 
   // Live search effect with 200ms debounce
   useEffect(() => {
@@ -337,11 +338,10 @@ export default function TopBar({
                 )}
 
               {/* Workspaces list */}
-              {/* Workspaces list */}
               {searchResults.workspaces.length > 0 && (
                 <div>
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    <FolderKanban className="w-3 h-3 text-slate-600" />
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <FolderKanban className="w-3 h-3 text-slate-600 dark:text-slate-400" />
                     <span>Không gian làm việc ({searchResults.workspaces.length})</span>
                   </div>
                   <div className="mt-1 space-y-0.5">
@@ -349,24 +349,24 @@ export default function TopBar({
                       <div
                         key={w.id}
                         onClick={() => handleSelectResult(`/workspaces/${w.id}`)}
-                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 cursor-pointer transition-colors"
+                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 border border-slate-200">
+                          <div className="w-6 h-6 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
                             <FolderKanban className="w-3.5 h-3.5" />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 truncate">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {w.name}
                             </p>
                             {w.description && (
-                              <p className="text-[10px] text-slate-500 truncate">
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                                 {w.description}
                               </p>
                             )}
                           </div>
                         </div>
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     ))}
                   </div>
@@ -376,8 +376,8 @@ export default function TopBar({
               {/* Boards list */}
               {searchResults.boards.length > 0 && (
                 <div>
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    <LayoutGrid className="w-3 h-3 text-slate-600" />
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <LayoutGrid className="w-3 h-3 text-slate-600 dark:text-slate-400" />
                     <span>Bảng công việc ({searchResults.boards.length})</span>
                   </div>
                   <div className="mt-1 space-y-0.5">
@@ -385,31 +385,31 @@ export default function TopBar({
                       <div
                         key={b.id}
                         onClick={() => handleSelectResult(`/boards/${b.id}`)}
-                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 cursor-pointer transition-colors"
+                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-200">
+                          <div className="w-6 h-6 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-200 dark:border-emerald-800">
                             <LayoutGrid className="w-3.5 h-3.5" />
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <p className="text-xs font-semibold text-slate-900 truncate">
+                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                                 {b.name}
                               </p>
                               {b.workspace_name && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 text-slate-600 font-medium truncate border border-slate-200">
+                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate border border-slate-200 dark:border-slate-700">
                                   {b.workspace_name}
                                 </span>
                               )}
                             </div>
                             {b.description && (
-                              <p className="text-[10px] text-slate-500 truncate">
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                                 {b.description}
                               </p>
                             )}
                           </div>
                         </div>
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     ))}
                   </div>
@@ -419,8 +419,8 @@ export default function TopBar({
               {/* Cards list */}
               {searchResults.cards.length > 0 && (
                 <div>
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    <CreditCard className="w-3 h-3 text-slate-600" />
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <CreditCard className="w-3 h-3 text-slate-600 dark:text-slate-400" />
                     <span>Thẻ công việc ({searchResults.cards.length})</span>
                   </div>
                   <div className="mt-1 space-y-0.5">
@@ -430,31 +430,31 @@ export default function TopBar({
                         onClick={() =>
                           handleSelectResult(`/boards/${c.board_id}?cardId=${c.id}`)
                         }
-                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 cursor-pointer transition-colors"
+                        className="group flex items-center justify-between p-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 border border-slate-200">
+                          <div className="w-6 h-6 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700">
                             <CreditCard className="w-3.5 h-3.5" />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 truncate">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {c.title}
                             </p>
                             <div className="flex items-center gap-1.5 mt-0.5">
                               {c.board_name && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 text-slate-600 font-medium truncate border border-slate-200">
+                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate border border-slate-200 dark:border-slate-700">
                                   Bảng: {c.board_name}
                                 </span>
                               )}
                               {c.list_name && (
-                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 text-slate-600 font-medium truncate border border-slate-200">
+                                <span className="text-[9px] px-1.5 py-0.2 rounded-sm bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate border border-slate-200 dark:border-slate-700">
                                   Cột: {c.list_name}
                                 </span>
                               )}
                             </div>
                           </div>
                         </div>
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-200 shrink-0 group-hover:translate-x-0.5 transition-transform" />
                       </div>
                     ))}
                   </div>
@@ -498,6 +498,7 @@ export default function TopBar({
           {/* Notification Button & Popover */}
           <div className="relative">
             <button
+              ref={notificationButtonRef}
               type="button"
               onClick={() => setIsNotificationOpen((prev) => !prev)}
               className={`p-1.5 rounded-md transition-colors cursor-pointer relative ${
@@ -519,6 +520,7 @@ export default function TopBar({
               isOpen={isNotificationOpen}
               onClose={() => setIsNotificationOpen(false)}
               onUnreadCountChange={setUnreadCount}
+              anchorRef={notificationButtonRef}
             />
           </div>
 
@@ -594,7 +596,7 @@ export default function TopBar({
                       className="w-full px-3 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
                     >
                       <Shield className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                      <span>Bảo mật & Đổi mật khẩu</span>
+                      <span>{user?.has_password === false ? 'Bảo mật tài khoản' : 'Bảo mật & Đổi mật khẩu'}</span>
                     </button>
 
                     <button

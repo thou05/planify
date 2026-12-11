@@ -20,18 +20,32 @@ import {
   Heart,
 } from 'lucide-react';
 
+function getSwaggerDocsUrl(): string {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (apiUrl) {
+    try {
+      const origin = new URL(apiUrl).origin;
+      return `${origin}/api/docs`;
+    } catch {
+      // Fallback to default localhost Swagger URL
+    }
+  }
+  return 'http://localhost:4000/api/docs';
+}
+
 export default function HomePage() {
   const { user, logout, isLoading } = useAuth();
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const swaggerDocsUrl = getSwaggerDocsUrl();
 
   useEffect(() => {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
     fetch(`${apiUrl}/auth/me`)
       .then((res) => {
-        if (res.status === 401 || res.ok) {
+        if (res.status === 401 || res.ok || res.status < 500) {
           setBackendStatus('online');
         } else {
-          setBackendStatus('online');
+          setBackendStatus('offline');
         }
       })
       .catch(() => {
@@ -185,7 +199,7 @@ export default function HomePage() {
                 </span>
 
                 <a
-                  href="http://localhost:4000/api/docs"
+                  href={swaggerDocsUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 transition-colors"

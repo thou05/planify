@@ -5,6 +5,7 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
+import { assertBoardRead } from '../../common/board-access';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateBoardDto } from './dto/create-board.dto';
 import { UpdateBoardDto } from './dto/update-board.dto';
@@ -257,6 +258,7 @@ export class BoardsService {
             checklists (
               id,
               title,
+              position,
               items:checklist_items (
                 id,
                 checklist_id,
@@ -382,12 +384,38 @@ export class BoardsService {
     const canDelete = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
     const canChangeVisibility = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
 
-    // Sắp xếp lists và cards theo position
+    // Sắp xếp lists, cards, checklists và checklist_items ổn định theo position (tie-breaker id)
     if (b.lists) {
-      b.lists.sort((x: any, y: any) => x.position - y.position);
+      b.lists.sort(
+        (x: any, y: any) =>
+          (x.position ?? 0) - (y.position ?? 0) ||
+          String(x.id).localeCompare(String(y.id)),
+      );
       b.lists.forEach((list: any) => {
         if (list.cards) {
-          list.cards.sort((x: any, y: any) => x.position - y.position);
+          list.cards.sort(
+            (x: any, y: any) =>
+              (x.position ?? 0) - (y.position ?? 0) ||
+              String(x.id).localeCompare(String(y.id)),
+          );
+          list.cards.forEach((card: any) => {
+            if (Array.isArray(card.checklists)) {
+              card.checklists.sort(
+                (a: any, bCl: any) =>
+                  (a.position ?? 0) - (bCl.position ?? 0) ||
+                  String(a.id).localeCompare(String(bCl.id)),
+              );
+              card.checklists.forEach((cl: any) => {
+                if (Array.isArray(cl?.items)) {
+                  cl.items.sort(
+                    (a: any, bItem: any) =>
+                      (a.position ?? 0) - (bItem.position ?? 0) ||
+                      String(a.id).localeCompare(String(bItem.id)),
+                  );
+                }
+              });
+            }
+          });
         }
       });
     }
@@ -526,36 +554,15 @@ export class BoardsService {
   }
 
   async toggleFavorite(boardId: string, userId: string) {
+    await assertBoardRead(this.supabase, boardId, userId);
+
     const { data: board } = await this.supabase
       .from('boards')
-      .select('id, workspace_id, is_favorite, workspaces:workspaces(owner_id)')
+      .select('id, is_favorite')
       .eq('id', boardId)
       .maybeSingle();
 
     if (!board) throw new NotFoundException('Không tìm thấy Board');
-
-    const isWsOwner = (board.workspaces as any)?.owner_id === userId;
-    if (!isWsOwner) {
-      const { data: bm } = await this.supabase
-        .from('board_members')
-        .select('id')
-        .eq('board_id', boardId)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (!bm) {
-        const { data: wm } = await this.supabase
-          .from('workspace_members')
-          .select('id')
-          .eq('workspace_id', board.workspace_id)
-          .eq('user_id', userId)
-          .maybeSingle();
-
-        if (!wm) {
-          throw new ForbiddenException('Bạn không có quyền truy cập Bảng này');
-        }
-      }
-    }
 
     const newFav = !board.is_favorite;
     const { error } = await this.supabase

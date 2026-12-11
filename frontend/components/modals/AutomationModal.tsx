@@ -664,7 +664,7 @@ export default function AutomationModal({
                           </span>
                           {log.card_title && (
                             <span>
-                              Thẻ: <strong className="text-slate-800">"{log.card_title}"</strong>
+                              Thẻ: <strong className="text-slate-800">&ldquo;{log.card_title}&rdquo;</strong>
                             </span>
                           )}
                           <span>

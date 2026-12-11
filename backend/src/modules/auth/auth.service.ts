@@ -4,7 +4,9 @@ import {
   UnauthorizedException,
   NotFoundException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -18,12 +20,38 @@ import { VerifyRegisterOtpDto } from './dto/verify-register-otp.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 
+interface GoogleJwk extends crypto.JsonWebKey {
+  kid?: string;
+  alg?: string;
+  use?: string;
+  kty?: string;
+}
+
+interface VerifiedGoogleProfile {
+  googleId: string;
+  email: string;
+  name: string;
+  avatar: string | null;
+}
+
+const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+const GOOGLE_VALID_ISSUERS = new Set([
+  'accounts.google.com',
+  'https://accounts.google.com',
+]);
+const DEFAULT_JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+  private googleJwksCache: { keys: GoogleJwk[]; expiresAt: number } | null = null;
+
   constructor(
     private readonly supabase: SupabaseService,
     private readonly jwtService: JwtService,
     private readonly mailService: MailService,
+    private readonly configService: ConfigService,
   ) {}
 
   async register(dto: RegisterDto) {
@@ -63,7 +91,10 @@ export class AuthService {
     });
 
     return {
-      user,
+      user: {
+        ...user,
+        has_password: true,
+      },
       accessToken,
     };
   }
@@ -102,6 +133,7 @@ export class AuthService {
       avatar: user.avatar,
       status: user.status,
       created_at: user.created_at,
+      has_password: Boolean(user.password_hash),
     };
 
     return {
@@ -114,14 +146,14 @@ export class AuthService {
     let user: any = null;
     const { data, error } = await this.supabase
       .from('users')
-      .select('id, name, email, avatar, status, created_at, cover_image, phone, job_title, department, location, website, social_links, work_status, bio, timezone, language')
+      .select('id, name, email, avatar, status, created_at, google_id, password_hash, cover_image, phone, job_title, department, location, website, social_links, work_status, bio, timezone, language')
       .eq('id', userId)
       .maybeSingle();
 
     if (error || !data) {
       const fallback = await this.supabase
         .from('users')
-        .select('id, name, email, avatar, status, created_at')
+        .select('id, name, email, avatar, status, created_at, password_hash')
         .eq('id', userId)
         .maybeSingle();
       user = fallback.data;
@@ -133,65 +165,235 @@ export class AuthService {
       throw new NotFoundException('Không tìm thấy người dùng');
     }
 
-    return user;
+    const { password_hash, ...safeUser } = user;
+    const has_password = Boolean(password_hash);
+
+    return {
+      ...safeUser,
+      has_password,
+    };
+  }
+
+  private async fetchGoogleJwks(forceRefresh = false): Promise<GoogleJwk[]> {
+    if (
+      !forceRefresh &&
+      this.googleJwksCache &&
+      Date.now() < this.googleJwksCache.expiresAt
+    ) {
+      return this.googleJwksCache.keys;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+
+    try {
+      const response = await fetch(GOOGLE_JWKS_URL, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Google JWKS HTTP ${response.status}`);
+      }
+
+      const body = (await response.json()) as { keys?: GoogleJwk[] };
+      if (!body || !Array.isArray(body.keys) || body.keys.length === 0) {
+        throw new Error('Google JWKS response did not contain valid keys');
+      }
+
+      let ttlMs = DEFAULT_JWKS_CACHE_TTL_MS;
+      const cacheControl = response.headers.get('cache-control');
+      if (cacheControl) {
+        const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+        if (maxAgeMatch) {
+          const parsedSeconds = Number.parseInt(maxAgeMatch[1], 10);
+          if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) {
+            ttlMs = parsedSeconds * 1000;
+          }
+        }
+      }
+
+      this.googleJwksCache = {
+        keys: body.keys,
+        expiresAt: Date.now() + ttlMs,
+      };
+
+      return body.keys;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async verifyGoogleIdToken(credential: string): Promise<VerifiedGoogleProfile> {
+    const invalidTokenError = () =>
+      new UnauthorizedException('Google ID token không hợp lệ hoặc đã hết hạn');
+
+    if (typeof credential !== 'string' || !credential.trim()) {
+      throw invalidTokenError();
+    }
+
+    const parts = credential.trim().split('.');
+    if (
+      parts.length !== 3 ||
+      !BASE64URL_REGEX.test(parts[0]) ||
+      !BASE64URL_REGEX.test(parts[1]) ||
+      !BASE64URL_REGEX.test(parts[2])
+    ) {
+      throw invalidTokenError();
+    }
+
+    let header: Record<string, unknown>;
+    let payload: Record<string, unknown>;
+    try {
+      header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    } catch {
+      throw invalidTokenError();
+    }
+
+    if (
+      !header ||
+      typeof header !== 'object' ||
+      header.alg !== 'RS256' ||
+      typeof header.kid !== 'string' ||
+      !header.kid.trim()
+    ) {
+      throw invalidTokenError();
+    }
+
+    let jwk: GoogleJwk | undefined;
+    try {
+      let keys = await this.fetchGoogleJwks(false);
+      jwk = keys.find((k) => k.kid === header.kid);
+      if (!jwk) {
+        keys = await this.fetchGoogleJwks(true);
+        jwk = keys.find((k) => k.kid === header.kid);
+      }
+    } catch (err: any) {
+      this.logger.error(`Không thể tải Google JWKS: ${err?.message || String(err)}`);
+      throw invalidTokenError();
+    }
+
+    if (!jwk) {
+      throw invalidTokenError();
+    }
+
+    let isSignatureValid = false;
+    try {
+      const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+      const signingInput = `${parts[0]}.${parts[1]}`;
+      const signature = Buffer.from(parts[2], 'base64url');
+      isSignatureValid = crypto.verify(
+        'RSA-SHA256',
+        Buffer.from(signingInput, 'utf8'),
+        publicKey,
+        signature,
+      );
+    } catch {
+      throw invalidTokenError();
+    }
+
+    if (!isSignatureValid) {
+      throw invalidTokenError();
+    }
+
+    if (!payload || typeof payload !== 'object') {
+      throw invalidTokenError();
+    }
+
+    if (typeof payload.iss !== 'string' || !GOOGLE_VALID_ISSUERS.has(payload.iss)) {
+      throw invalidTokenError();
+    }
+
+    const nowInSeconds = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowInSeconds) {
+      throw invalidTokenError();
+    }
+
+    const isProduction =
+      (this.configService.get<string>('NODE_ENV') || process.env.NODE_ENV) === 'production';
+    const primaryGoogleClientId = (
+      this.configService.get<string>('GOOGLE_CLIENT_ID') ||
+      process.env.GOOGLE_CLIENT_ID ||
+      ''
+    ).trim();
+    const fallbackGoogleClientId = (
+      this.configService.get<string>('NEXT_PUBLIC_GOOGLE_CLIENT_ID') ||
+      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+      ''
+    ).trim();
+
+    if (isProduction && !primaryGoogleClientId) {
+      this.logger.error('GOOGLE_CLIENT_ID chưa được cấu hình trong môi trường production');
+      throw invalidTokenError();
+    }
+
+    const configuredClientId = primaryGoogleClientId || fallbackGoogleClientId;
+    if (configuredClientId) {
+      const allowedAudiences = configuredClientId
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+      if (typeof payload.aud !== 'string' || !allowedAudiences.includes(payload.aud)) {
+        throw invalidTokenError();
+      }
+    }
+
+    if (
+      payload.email_verified !== true ||
+      typeof payload.email !== 'string' ||
+      !payload.email.trim() ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub.trim()
+    ) {
+      throw invalidTokenError();
+    }
+
+    return {
+      googleId: payload.sub.trim(),
+      email: payload.email.toLowerCase().trim(),
+      name: typeof payload.name === 'string' ? payload.name.trim() : '',
+      avatar: typeof payload.picture === 'string' && payload.picture.trim() ? payload.picture.trim() : null,
+    };
   }
 
   /**
    * Đăng nhập / Đăng ký nhanh bằng Google OAuth Token
    */
   async googleAuth(dto: GoogleAuthDto) {
-    let googleId: string | null = null;
-    let email = dto.email ? dto.email.toLowerCase().trim() : '';
-    let name = dto.name ? dto.name.trim() : '';
-    let avatar = dto.avatar || null;
-
-    if (dto.credential) {
-      try {
-        const parts = dto.credential.split('.');
-        if (parts.length === 3) {
-          const payloadBase64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-          const payloadJson = Buffer.from(payloadBase64, 'base64').toString('utf-8');
-          const payload = JSON.parse(payloadJson);
-          if (payload.sub) googleId = payload.sub;
-          if (payload.email) email = payload.email.toLowerCase().trim();
-          if (payload.name && !name) name = payload.name.trim();
-          if (payload.picture && !avatar) avatar = payload.picture;
-        }
-      } catch {
-        // Fallback sử dụng dữ liệu trực tiếp từ dto nếu parse token gặp sự cố
-      }
-    }
-
-    if (!email) {
-      throw new BadRequestException('Không tìm thấy thông tin email từ Google ID token');
-    }
+    const { googleId, email, name, avatar } = await this.verifyGoogleIdToken(
+      dto.credential,
+    );
 
     // 1. Tìm kiếm user theo google_id
     let existingUser: any = null;
-    if (googleId) {
-      try {
-        const { data } = await this.supabase
-          .from('users')
-          .select('id, name, email, avatar, status, created_at, google_id')
-          .eq('google_id', googleId)
-          .maybeSingle();
-        existingUser = data;
-      } catch {
-        existingUser = null;
-      }
+    try {
+      const { data } = await this.supabase
+        .from('users')
+        .select('id, name, email, avatar, status, created_at, google_id, password_hash')
+        .eq('google_id', googleId)
+        .maybeSingle();
+      existingUser = data;
+    } catch {
+      existingUser = null;
     }
 
     // 2. Nếu chưa tìm thấy theo google_id, tìm theo email
     if (!existingUser) {
       const { data } = await this.supabase
         .from('users')
-        .select('id, name, email, avatar, status, created_at, google_id')
+        .select('id, name, email, avatar, status, created_at, google_id, password_hash')
         .eq('email', email)
         .maybeSingle();
       existingUser = data;
 
+      if (existingUser && existingUser.status === 'LOCKED') {
+        throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
+      }
+
       // Nếu user đã tồn tại bằng email này nhưng chưa liên kết google_id, hãy cập nhật liên kết
-      if (existingUser && googleId && !existingUser.google_id) {
+      if (existingUser && !existingUser.google_id) {
         try {
           await this.supabase
             .from('users')
@@ -260,6 +462,8 @@ export class AuthService {
         avatar: userToReturn.avatar,
         status: userToReturn.status,
         created_at: userToReturn.created_at,
+        google_id: userToReturn.google_id ?? googleId ?? null,
+        has_password: Boolean(userToReturn.password_hash),
       },
       accessToken,
     };
@@ -299,26 +503,46 @@ export class AuthService {
     }
 
     // Lưu vào bảng auth_otps
-    const { error: otpError } = await this.supabase.from('auth_otps').insert({
-      email: normalizedEmail,
-      otp_code: otp,
-      type: 'REGISTER',
-      attempts: 0,
-      is_used: false,
-      expires_at: expiresAt,
-    });
+    const { data: insertedOtp, error: otpError } = await this.supabase
+      .from('auth_otps')
+      .insert({
+        email: normalizedEmail,
+        otp_code: otp,
+        type: 'REGISTER',
+        attempts: 0,
+        is_used: false,
+        expires_at: expiresAt,
+      })
+      .select('id')
+      .single();
 
     if (otpError) {
       throw new BadRequestException('Không thể tạo mã xác thực. Vui lòng thử lại sau.');
     }
 
     // Gửi email chứa OTP
-    await this.mailService.sendRegisterOtp(normalizedEmail, otp, dto.name);
+    try {
+      const mailResult = await this.mailService.sendRegisterOtp(
+        normalizedEmail,
+        otp,
+        dto.name,
+      );
 
-    return {
-      message: 'Mã xác thực OTP đã được gửi đến email của bạn',
-      email: normalizedEmail,
-    };
+      return {
+        message: mailResult.message,
+        email: normalizedEmail,
+        deliveryChannel: mailResult.deliveryChannel,
+        ...(mailResult.warning ? { warning: mailResult.warning } : {}),
+      };
+    } catch (err) {
+      if (insertedOtp?.id) {
+        await this.supabase
+          .from('auth_otps')
+          .update({ is_used: true })
+          .eq('id', insertedOtp.id);
+      }
+      throw err;
+    }
   }
 
   /**
@@ -359,8 +583,18 @@ export class AuthService {
       throw new BadRequestException('Mã OTP không chính xác');
     }
 
-    // Đánh dấu OTP đã dùng
-    await this.supabase.from('auth_otps').update({ is_used: true }).eq('id', otpRecord.id);
+    // Đánh dấu OTP đã dùng bằng câu lệnh nguyên tử
+    const { data: consumedOtp } = await this.supabase
+      .from('auth_otps')
+      .update({ is_used: true })
+      .eq('id', otpRecord.id)
+      .eq('is_used', false)
+      .select('id')
+      .maybeSingle();
+
+    if (!consumedOtp) {
+      throw new BadRequestException('Mã xác thực đã được sử dụng hoặc hết hạn');
+    }
 
     // Kiểm tra tránh race condition nếu tài khoản vừa được tạo
     const { data: existingUser } = await this.supabase
@@ -397,7 +631,10 @@ export class AuthService {
     });
 
     return {
-      user,
+      user: {
+        ...user,
+        has_password: true,
+      },
       accessToken,
       message: 'Đăng ký tài khoản thành công',
     };
@@ -439,25 +676,45 @@ export class AuthService {
     const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
-    const { error: otpError } = await this.supabase.from('auth_otps').insert({
-      email: normalizedEmail,
-      otp_code: otp,
-      type: 'FORGOT_PASSWORD',
-      attempts: 0,
-      is_used: false,
-      expires_at: expiresAt,
-    });
+    const { data: insertedOtp, error: otpError } = await this.supabase
+      .from('auth_otps')
+      .insert({
+        email: normalizedEmail,
+        otp_code: otp,
+        type: 'FORGOT_PASSWORD',
+        attempts: 0,
+        is_used: false,
+        expires_at: expiresAt,
+      })
+      .select('id')
+      .single();
 
     if (otpError) {
       throw new BadRequestException('Không thể tạo mã xác thực. Vui lòng thử lại sau.');
     }
 
-    await this.mailService.sendForgotPasswordOtp(normalizedEmail, otp, user.name);
+    try {
+      const mailResult = await this.mailService.sendForgotPasswordOtp(
+        normalizedEmail,
+        otp,
+        user.name,
+      );
 
-    return {
-      message: 'Mã xác thực OTP đặt lại mật khẩu đã được gửi đến email của bạn',
-      email: normalizedEmail,
-    };
+      return {
+        message: mailResult.message,
+        email: normalizedEmail,
+        deliveryChannel: mailResult.deliveryChannel,
+        ...(mailResult.warning ? { warning: mailResult.warning } : {}),
+      };
+    } catch (err) {
+      if (insertedOtp?.id) {
+        await this.supabase
+          .from('auth_otps')
+          .update({ is_used: true })
+          .eq('id', insertedOtp.id);
+      }
+      throw err;
+    }
   }
 
   /**
@@ -465,6 +722,20 @@ export class AuthService {
    */
   async resetPassword(dto: ResetPasswordDto) {
     const normalizedEmail = dto.email.toLowerCase().trim();
+
+    const { data: existingUser } = await this.supabase
+      .from('users')
+      .select('id, status')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+
+    if (!existingUser) {
+      throw new NotFoundException('Không tìm thấy tài khoản với email này');
+    }
+
+    if (existingUser.status === 'LOCKED') {
+      throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
+    }
 
     const { data: otpRecord } = await this.supabase
       .from('auth_otps')
@@ -497,8 +768,18 @@ export class AuthService {
       throw new BadRequestException('Mã OTP không chính xác');
     }
 
-    // Đánh dấu OTP đã dùng
-    await this.supabase.from('auth_otps').update({ is_used: true }).eq('id', otpRecord.id);
+    // Đánh dấu OTP đã dùng bằng câu lệnh nguyên tử
+    const { data: consumedOtp } = await this.supabase
+      .from('auth_otps')
+      .update({ is_used: true })
+      .eq('id', otpRecord.id)
+      .eq('is_used', false)
+      .select('id')
+      .maybeSingle();
+
+    if (!consumedOtp) {
+      throw new BadRequestException('Mã xác thực đã được sử dụng hoặc hết hạn');
+    }
 
     // Hash mật khẩu mới
     const saltRounds = 10;
@@ -515,13 +796,20 @@ export class AuthService {
       throw new BadRequestException('Không thể cập nhật mật khẩu');
     }
 
+    if (user.status === 'LOCKED') {
+      throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
+    }
+
     const accessToken = this.jwtService.sign({
       sub: user.id,
       email: user.email,
     });
 
     return {
-      user,
+      user: {
+        ...user,
+        has_password: true,
+      },
       accessToken,
       message: 'Đổi mật khẩu thành công',
     };

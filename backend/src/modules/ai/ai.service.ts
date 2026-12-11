@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI, Type } from '@google/genai';
+import { assertBoardWritable } from '../../common/board-access';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { ActivitiesService } from '../activities/activities.service';
 import { BreakdownTaskDto } from './dto/breakdown-task.dto';
@@ -81,7 +82,7 @@ export class AiService {
     return (
       this.configService.get<string>('GEMINI_MODEL') ||
       process.env.GEMINI_MODEL ||
-      'gemini-3.6-flash'
+      'gemini-2.5-flash'
     );
   }
 
@@ -89,17 +90,14 @@ export class AiService {
     const primary = this.getModelName();
     const candidateList = [
       primary,
-      'gemini-3.6-flash',
-      'gemini-3.1-flash-lite',
-      'gemini-3-flash-preview',
-      'gemini-3.5-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
     ];
     return candidateList.filter((m, idx, arr) => arr.indexOf(m) === idx);
   }
 
-  private async verifyCardAccess(cardId: string, userId: string) {
+  private async verifyCardAccess(cardId: string, userId: string, requireEdit = false) {
     const { data: card, error: cError } = await this.supabase
       .from('cards')
       .select(`
@@ -114,7 +112,7 @@ export class AiService {
           id,
           title,
           board_id,
-          board:boards (id, name, workspace_id)
+          board:boards (id, name, visibility, workspace_id)
         ),
         checklists (
           id,
@@ -129,36 +127,20 @@ export class AiService {
       throw new NotFoundException('Không tìm thấy thông tin thẻ (Card)');
     }
 
-    const board = (card.list as any)?.board;
-    const workspaceId = board?.workspace_id;
-    if (workspaceId) {
-      const { data: member } = await this.supabase
-        .from('workspace_members')
-        .select('id')
-        .eq('workspace_id', workspaceId)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (!member) {
-        const { data: workspace } = await this.supabase
-          .from('workspaces')
-          .select('owner_id')
-          .eq('id', workspaceId)
-          .maybeSingle();
-
-        if (workspace?.owner_id !== userId) {
-          throw new ForbiddenException('Bạn không có quyền thao tác trên thẻ này');
-        }
-      }
+    const listData = card.list as any;
+    const boardId = listData?.board_id || listData?.board?.id;
+    if (!boardId) {
+      throw new NotFoundException('Không tìm thấy Bảng chứa thẻ này');
     }
 
-    return { card, boardId: board?.id, workspaceId };
+    const board = await this.verifyBoardAccess(boardId, userId, requireEdit);
+    return { card, boardId: board.id, workspaceId: board.workspace_id };
   }
 
-  private async verifyBoardAccess(boardId: string, userId: string) {
+  private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
     const { data: board, error: bError } = await this.supabase
       .from('boards')
-      .select('id, name, description, workspace_id')
+      .select('id, name, description, visibility, workspace_id, workspace:workspaces (owner_id)')
       .eq('id', boardId)
       .maybeSingle();
 
@@ -166,28 +148,69 @@ export class AiService {
       throw new NotFoundException('Không tìm thấy Bảng (Board)');
     }
 
+    if (requireEdit) {
+      await assertBoardWritable(this.supabase, board.id);
+    }
+
+    const isWorkspaceOwner = Boolean(
+      board.workspace_id && (board.workspace as any)?.owner_id === userId,
+    );
+    if (isWorkspaceOwner) {
+      return board;
+    }
+
+    // 1. Kiểm tra trực tiếp trong board_members
+    const { data: boardMember } = await this.supabase
+      .from('board_members')
+      .select('id, role')
+      .eq('board_id', boardId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (boardMember) {
+      const canEdit =
+        boardMember.role === 'ADMIN' ||
+        boardMember.role === 'EDITOR' ||
+        boardMember.role === 'MEMBER';
+      if (requireEdit && !canEdit) {
+        throw new ForbiddenException('Bạn chỉ có quyền xem (Viewer), không thể chỉnh sửa Bảng này');
+      }
+      return board;
+    }
+
+    // 2. Kiểm tra trong workspace_members (nếu bảng thuộc workspace)
     if (board.workspace_id) {
-      const { data: member } = await this.supabase
+      const { data: wsMember } = await this.supabase
         .from('workspace_members')
-        .select('id')
+        .select('id, role')
         .eq('workspace_id', board.workspace_id)
         .eq('user_id', userId)
         .maybeSingle();
 
-      if (!member) {
-        const { data: workspace } = await this.supabase
-          .from('workspaces')
-          .select('owner_id')
-          .eq('id', board.workspace_id)
-          .maybeSingle();
-
-        if (workspace?.owner_id !== userId) {
-          throw new ForbiddenException('Bạn không có quyền truy cập Bảng này');
+      if (wsMember) {
+        if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
+          return board;
         }
+        if (wsMember.role === 'GUEST') {
+          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        }
+        if (board.visibility === 'PRIVATE') {
+          throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+        }
+        if (requireEdit) {
+          throw new ForbiddenException(
+            'Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để chỉnh sửa',
+          );
+        }
+        return board;
       }
     }
 
-    return board;
+    if (board.visibility === 'PUBLIC' && !requireEdit) {
+      return board;
+    }
+
+    throw new ForbiddenException('Bạn không có quyền truy cập Bảng này');
   }
 
   // ==========================================
@@ -291,7 +314,7 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
   // 2. APPLY BREAKDOWN INTO CHECKLIST
   // ==========================================
   async applyBreakdown(cardId: string, userId: string, dto: ApplyBreakdownDto) {
-    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId);
+    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
 
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException('Danh sách công việc phân rã không được để trống');
@@ -399,26 +422,39 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
       .eq('board_id', boardId)
       .order('position', { ascending: true });
 
-    // 2. Lấy activity logs gần đây của board / workspace
+    // 2. Lấy activity logs gần đây thuộc đúng board này và các card của board này
     let recentActivitiesText = 'Không có hoạt động mới ghi nhận.';
-    if (board.workspace_id) {
-      const { data: activities } = await this.supabase
-        .from('activity_logs')
-        .select(`
-          action,
-          target_type,
-          created_at,
-          user:users (name)
-        `)
-        .eq('workspace_id', board.workspace_id)
-        .order('created_at', { ascending: false })
-        .limit(25);
-
-      if (activities && activities.length > 0) {
-        recentActivitiesText = activities
-          .map((a: any) => `[${a.created_at}] ${a.user?.name || 'Thành viên'}: ${a.action}`)
-          .join('\n');
+    const boardTargetTypes: string[] = [`board:${boardId}`];
+    for (const list of lists || []) {
+      for (const card of (list as any).cards || []) {
+        if (card?.id) {
+          boardTargetTypes.push(`card:${card.id}`);
+        }
       }
+    }
+
+    let activitiesQuery = this.supabase
+      .from('activity_logs')
+      .select(`
+        action,
+        target_type,
+        created_at,
+        user:users (name)
+      `)
+      .in('target_type', boardTargetTypes)
+      .order('created_at', { ascending: false })
+      .limit(25);
+
+    if (board.workspace_id) {
+      activitiesQuery = activitiesQuery.eq('workspace_id', board.workspace_id);
+    }
+
+    const { data: activities } = await activitiesQuery;
+
+    if (activities && activities.length > 0) {
+      recentActivitiesText = activities
+        .map((a: any) => `[${a.created_at}] ${a.user?.name || 'Thành viên'}: ${a.action}`)
+        .join('\n');
     }
 
     // Tổng hợp thống kê sơ bộ

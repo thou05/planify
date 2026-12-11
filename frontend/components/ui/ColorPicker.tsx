@@ -116,8 +116,11 @@ export default function ColorPicker({
   const handleEyeDropper = async () => {
     if (disabled || typeof window === 'undefined') return;
     try {
-      // @ts-ignore
-      const eyeDropper = new window.EyeDropper();
+      const EyeDropperCtor = (window as Window & {
+        EyeDropper?: new () => { open: () => Promise<{ sRGBHex?: string }> };
+      }).EyeDropper;
+      if (!EyeDropperCtor) return;
+      const eyeDropper = new EyeDropperCtor();
       const result = await eyeDropper.open();
       if (result?.sRGBHex) {
         handleSelectColor(result.sRGBHex);

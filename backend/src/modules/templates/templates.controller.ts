@@ -16,6 +16,7 @@ import { UpdateTemplateDto } from './dto/update-template.dto';
 import { CreateBoardFromTemplateDto } from './dto/create-board-from-template.dto';
 import { CreateTemplateFromBoardDto } from './dto/create-template-from-board.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../../common/guards/optional-jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 
@@ -28,6 +29,7 @@ export class TemplatesController {
 
   @Get()
   @Public()
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Lấy danh sách các mẫu Template (hỗ trợ lọc category, tìm kiếm)' })
   @ApiResponse({ status: 200, description: 'Danh sách templates' })
   async findAll(
@@ -41,13 +43,14 @@ export class TemplatesController {
 
   @Get(':id')
   @Public()
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Xem chi tiết một Template kèm cấu trúc Kanban preview' })
   @ApiResponse({ status: 200, description: 'Chi tiết template' })
   async findById(
     @Param('id') id: string,
     @CurrentUser('id') userId?: string,
   ) {
-    return this.templatesService.findById(id, userId);
+    return this.templatesService.findById(id, userId, true);
   }
 
   @Post()

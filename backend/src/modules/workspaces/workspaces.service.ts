@@ -75,7 +75,7 @@ export class WorkspacesService {
     // 2. Tìm các board_id & workspace_id mà user là board_member (kể cả không phải workspace member)
     const { data: boardMemberships } = await this.supabase
       .from('board_members')
-      .select('board_id, role, board:boards(id, workspace_id, name, description, is_favorite, is_archived)')
+      .select('board_id, role, board:boards(id, workspace_id, name, description, is_favorite, is_archived, visibility)')
       .eq('user_id', userId);
 
     const userBoardMap = new Map<string, any[]>();
@@ -118,7 +118,7 @@ export class WorkspacesService {
           user_id,
           user:users (id, name, email, avatar)
         ),
-        boards (id, name, description, is_favorite, is_archived)
+        boards (id, name, description, is_favorite, is_archived, visibility)
       `)
       .order('created_at', { ascending: false });
 
@@ -149,22 +149,31 @@ export class WorkspacesService {
       }
 
       let boardsList = ws.boards || [];
+      const userMemberBoards = userBoardMap.get(ws.id) || [];
+      const userBoardIds = new Set(userMemberBoards.map((b: any) => b.id));
+
       // Nếu chỉ là GUEST (không phải thành viên chính thức của Workspace), chỉ hiển thị đúng các Bảng mà user có tham gia
       if (currentUserRole === 'GUEST') {
-        const guestBoards = userBoardMap.get(ws.id) || [];
-        const guestBoardIds = new Set(guestBoards.map((b: any) => b.id));
-        boardsList = boardsList.filter((b: any) => guestBoardIds.has(b.id));
+        boardsList = boardsList.filter((b: any) => userBoardIds.has(b.id));
+      } else if (currentUserRole !== 'OWNER' && currentUserRole !== 'ADMIN') {
+        // Thành viên thường không được thấy các Board PRIVATE mà mình không tham gia
+        boardsList = boardsList.filter(
+          (b: any) => b.visibility !== 'PRIVATE' || userBoardIds.has(b.id),
+        );
       }
+
+      const visibleMembers = currentUserRole === 'GUEST' ? [] : ws.members || [];
 
       return {
         ...ws,
+        members: visibleMembers,
         currentUserRole,
         isOwner,
         isAdmin: currentUserRole === 'OWNER' || currentUserRole === 'ADMIN',
         isGuest: currentUserRole === 'GUEST',
         boards: boardsList,
         _count: {
-          members: ws.members?.length || 0,
+          members: visibleMembers.length,
           boards: boardsList.length,
         },
       };
@@ -192,7 +201,8 @@ export class WorkspacesService {
           id,
           name,
           description,
-          is_favorite
+          is_favorite,
+          visibility
         )
       `)
       .eq('id', workspaceId)
@@ -232,21 +242,59 @@ export class WorkspacesService {
       currentUserRole = 'GUEST';
     }
 
-    // Lọc danh sách boards nếu người dùng là GUEST (chỉ xem được các board mà mình tham gia)
+    // Lọc danh sách boards theo quyền của người dùng
     let userBoards = workspace.boards || [];
+    const allWsBoardIds = userBoards.map((b: any) => b.id);
     if (currentUserRole === 'GUEST') {
-      const { data: userBoardMemberships } = await this.supabase
-        .from('board_members')
-        .select('board_id')
-        .eq('user_id', userId)
-        .in('board_id', (workspace.boards || []).map((b: any) => b.id));
+      let allowedBoardIds = new Set<string>();
+      if (allWsBoardIds.length > 0) {
+        const { data: userBoardMemberships } = await this.supabase
+          .from('board_members')
+          .select('board_id')
+          .eq('user_id', userId)
+          .in('board_id', allWsBoardIds);
 
-      const allowedBoardIds = new Set((userBoardMemberships || []).map((m: any) => m.board_id));
+        allowedBoardIds = new Set((userBoardMemberships || []).map((m: any) => m.board_id));
+      }
       userBoards = userBoards.filter((b: any) => allowedBoardIds.has(b.id));
+    } else if (currentUserRole !== 'OWNER' && currentUserRole !== 'ADMIN') {
+      // Thành viên thường: ẩn các Board PRIVATE mà mình không tham gia
+      let allowedBoardIds = new Set<string>();
+      if (allWsBoardIds.length > 0) {
+        const { data: userBoardMemberships } = await this.supabase
+          .from('board_members')
+          .select('board_id')
+          .eq('user_id', userId)
+          .in('board_id', allWsBoardIds);
+
+        allowedBoardIds = new Set((userBoardMemberships || []).map((m: any) => m.board_id));
+      }
+      userBoards = userBoards.filter(
+        (b: any) => b.visibility !== 'PRIVATE' || allowedBoardIds.has(b.id),
+      );
     }
 
-    // Query guests from boards belonging to this workspace
-    const boardIds = (workspace.boards || []).map((b: any) => b.id);
+    // Với GUEST, ẩn danh sách members & guests toàn workspace để tránh rò rỉ dữ liệu
+    if (currentUserRole === 'GUEST') {
+      return {
+        ...workspace,
+        members: [],
+        boards: userBoards,
+        currentUserRole,
+        isOwner,
+        isAdmin: false,
+        isGuest: true,
+        guests: [],
+        singleBoardGuests: [],
+        multiBoardGuests: [],
+        guestCount: 0,
+        singleBoardGuestsCount: 0,
+        multiBoardGuestsCount: 0,
+      };
+    }
+
+    // Query guests from visible boards belonging to this workspace
+    const boardIds = userBoards.map((b: any) => b.id);
     let guests: any[] = [];
 
     if (boardIds.length > 0) {
@@ -1094,6 +1142,11 @@ export class WorkspacesService {
 
     if (currentUserId !== targetUserId) {
       await this.checkAdminOrOwner(workspaceId, currentUserId);
+      if (member.role === 'ADMIN' && workspace.owner_id !== currentUserId) {
+        throw new ForbiddenException(
+          'Chỉ Chủ sở hữu (Owner) mới có quyền xóa Quản trị viên (Admin) khác',
+        );
+      }
     }
 
     // Lấy thông tin thành viên bị xóa để ghi rõ tên trong dòng hoạt động
@@ -1230,9 +1283,14 @@ export class WorkspacesService {
     workspaceId: string,
     currentUserId: string,
     guestUserId: string,
-    role: 'MEMBER' | 'ADMIN' = 'MEMBER',
+    role?: 'MEMBER' | 'ADMIN',
   ) {
     await this.checkAdminOrOwner(workspaceId, currentUserId);
+
+    const resolvedRole = role === undefined ? 'MEMBER' : role;
+    if (resolvedRole !== 'ADMIN' && resolvedRole !== 'MEMBER') {
+      throw new BadRequestException('Vai trò không hợp lệ. Chỉ chấp nhận ADMIN hoặc MEMBER');
+    }
 
     const { data: targetUser } = await this.supabase
       .from('users')
@@ -1246,7 +1304,7 @@ export class WorkspacesService {
 
     return this.addMember(workspaceId, currentUserId, {
       email: targetUser.email,
-      role: role || 'MEMBER',
+      role: resolvedRole,
     });
   }
 

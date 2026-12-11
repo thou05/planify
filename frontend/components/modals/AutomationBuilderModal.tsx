@@ -714,13 +714,13 @@ export default function AutomationBuilderModal({
             {/* BUTTON TRIGGERS */}
             {type === 'CARD_BUTTON' && (
               <div className="pl-7 text-xs text-slate-600">
-                ⚡ Kích hoạt ngay khi thành viên nhấn vào nút <span className="font-semibold text-slate-900">"{buttonLabel || name || 'Tên nút'}"</span> trên màn hình chi tiết Thẻ.
+                ⚡ Kích hoạt ngay khi thành viên nhấn vào nút <span className="font-semibold text-slate-900">&ldquo;{buttonLabel || name || 'Tên nút'}&rdquo;</span> trên màn hình chi tiết Thẻ.
               </div>
             )}
 
             {type === 'BOARD_BUTTON' && (
               <div className="pl-7 text-xs text-slate-600">
-                ⚡ Kích hoạt ngay khi thành viên nhấn vào nút <span className="font-semibold text-slate-900">"{buttonLabel || name || 'Tên nút'}"</span> trên thanh công cụ Bảng.
+                ⚡ Kích hoạt ngay khi thành viên nhấn vào nút <span className="font-semibold text-slate-900">&ldquo;{buttonLabel || name || 'Tên nút'}&rdquo;</span> trên thanh công cụ Bảng.
               </div>
             )}
           </div>

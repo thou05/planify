@@ -11,7 +11,7 @@ export class GoogleAuthDto {
   credential: string;
 
   @ApiPropertyOptional({
-    description: 'Email người dùng nhận từ Google (tùy chọn)',
+    description: 'Deprecated: bị bỏ qua ở server, thông tin email chỉ đọc từ Google ID token đã xác thực',
     example: 'user@gmail.com',
   })
   @IsOptional()
@@ -19,7 +19,7 @@ export class GoogleAuthDto {
   email?: string;
 
   @ApiPropertyOptional({
-    description: 'Họ và tên người dùng từ Google (tùy chọn)',
+    description: 'Deprecated: bị bỏ qua ở server, thông tin tên chỉ đọc từ Google ID token đã xác thực',
     example: 'Nguyễn Văn A',
   })
   @IsOptional()
@@ -27,7 +27,7 @@ export class GoogleAuthDto {
   name?: string;
 
   @ApiPropertyOptional({
-    description: 'Ảnh đại diện người dùng từ Google (tùy chọn)',
+    description: 'Deprecated: bị bỏ qua ở server, ảnh đại diện chỉ đọc từ Google ID token đã xác thực',
     example: 'https://lh3.googleusercontent.com/a/...',
   })
   @IsOptional()

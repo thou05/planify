@@ -26,6 +26,21 @@ import { ActivitiesService } from '../activities/activities.service';
 export class AttachmentsService {
   private readonly logger = new Logger(AttachmentsService.name);
   private bucketChecked = false;
+  private static readonly BLOCKED_MIME_TYPES = new Set([
+    'text/html',
+    'image/svg+xml',
+    'application/javascript',
+    'text/javascript',
+    'application/x-javascript',
+    'application/xhtml+xml',
+  ]);
+  private static readonly BLOCKED_EXTENSIONS = [
+    '.html',
+    '.htm',
+    '.svg',
+    '.js',
+    '.mjs',
+  ];
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -49,7 +64,28 @@ export class AttachmentsService {
     }
   }
 
+  private isInternalSupabaseStorageUrl(fileUrl: string): boolean {
+    try {
+      const parsedFileUrl = new URL(fileUrl);
+      const { data } = this.supabase.client.storage.from('attachments').getPublicUrl('');
+      const baseStorageUrl = data?.publicUrl;
+      if (!baseStorageUrl) return false;
+      const parsedStorageUrl = new URL(baseStorageUrl);
+      if (parsedStorageUrl.hostname === 'placeholder.supabase.co') return false;
+      return (
+        parsedFileUrl.origin === parsedStorageUrl.origin &&
+        parsedFileUrl.pathname.startsWith('/storage/v1/object/public/')
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async verifyCardAccess(cardId: string, userId: string, requireEdit = true) {
+    if (!userId) {
+      throw new ForbiddenException('Bạn không có quyền thao tác trên thẻ này');
+    }
+
     const { data: card, error: cError } = await this.supabase
       .from('cards')
       .select('id, list_id, list:lists (board_id, board:boards (id, name, visibility, workspace_id, workspace:workspaces (owner_id)))')
@@ -86,25 +122,33 @@ export class AttachmentsService {
       return { card, board, canEdit };
     }
 
-    if (requireEdit) {
-      throw new ForbiddenException('Bạn chưa tham gia vào Bảng này hoặc không có quyền chỉnh sửa');
+    if (board.workspace_id) {
+      const { data: wsMember } = await this.supabase
+        .from('workspace_members')
+        .select('id, role')
+        .eq('workspace_id', board.workspace_id)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (wsMember) {
+        if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
+          return { card, board, canEdit: true };
+        }
+        if (wsMember.role === 'GUEST') {
+          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        }
+        if (board.visibility === 'PRIVATE') {
+          throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+        }
+        if (requireEdit) {
+          throw new ForbiddenException('Bạn chưa tham gia vào Bảng này hoặc không có quyền chỉnh sửa');
+        }
+        return { card, board, canEdit: false };
+      }
     }
 
-    const { data: wsMember } = await this.supabase
-      .from('workspace_members')
-      .select('id, role')
-      .eq('workspace_id', board.workspace_id)
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (wsMember) {
-      if (wsMember.role === 'GUEST') {
-        throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
-      }
-      if (board.visibility === 'PRIVATE') {
-        throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
-      }
-      return { card, board, canEdit: false };
+    if (requireEdit) {
+      throw new ForbiddenException('Bạn chưa tham gia vào Bảng này hoặc không có quyền chỉnh sửa');
     }
 
     if (board.visibility === 'PUBLIC') {
@@ -114,10 +158,8 @@ export class AttachmentsService {
     throw new ForbiddenException('Bạn không có quyền thao tác trên thẻ này');
   }
 
-  async findByCardId(cardId: string, userId?: string) {
-    if (userId) {
-      await this.verifyCardAccess(cardId, userId, false);
-    }
+  async findByCardId(cardId: string, userId: string) {
+    await this.verifyCardAccess(cardId, userId, false);
     const { data, error } = await this.supabase
       .from('attachments')
       .select('*')
@@ -131,12 +173,21 @@ export class AttachmentsService {
     return data || [];
   }
 
-  async uploadFile(cardId: string, file: UploadedFileType, userId?: string) {
-    if (userId) {
-      await this.verifyCardAccess(cardId, userId, true);
-    }
+  async uploadFile(cardId: string, file: UploadedFileType, userId: string) {
+    await this.verifyCardAccess(cardId, userId, true);
     if (!file || !file.originalname || !file.buffer) {
       throw new BadRequestException('Vui lòng chọn tệp tin hợp lệ để tải lên');
+    }
+
+    const normalizedMime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
+    const normalizedName = file.originalname.toLowerCase().trim();
+    if (
+      AttachmentsService.BLOCKED_MIME_TYPES.has(normalizedMime) ||
+      AttachmentsService.BLOCKED_EXTENSIONS.some((ext) => normalizedName.endsWith(ext))
+    ) {
+      throw new BadRequestException(
+        'Định dạng tệp thực thi/HTML/SVG không được phép tải lên vì lý do bảo mật',
+      );
     }
 
     const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
@@ -216,10 +267,8 @@ export class AttachmentsService {
     return data;
   }
 
-  async createLink(cardId: string, dto: CreateLinkAttachmentDto, userId?: string) {
-    if (userId) {
-      await this.verifyCardAccess(cardId, userId, true);
-    }
+  async createLink(cardId: string, dto: CreateLinkAttachmentDto, userId: string) {
+    await this.verifyCardAccess(cardId, userId, true);
     let url = (dto.file_url || '').trim();
     if (!url) {
       throw new BadRequestException('Vui lòng cung cấp liên kết URL');
@@ -275,7 +324,7 @@ export class AttachmentsService {
     return data;
   }
 
-  async update(id: string, dto: UpdateAttachmentDto, userId?: string) {
+  async update(id: string, dto: UpdateAttachmentDto, userId: string) {
     const { data: existing } = await this.supabase
       .from('attachments')
       .select('id, card_id')
@@ -286,9 +335,10 @@ export class AttachmentsService {
       throw new NotFoundException('Không tìm thấy tệp đính kèm');
     }
 
-    if (userId) {
-      await this.verifyCardAccess(existing.card_id, userId, true);
+    if (!existing.card_id) {
+      throw new NotFoundException('Không tìm thấy thẻ chứa tệp đính kèm');
     }
+    await this.verifyCardAccess(existing.card_id, userId, true);
 
     const { data, error } = await this.supabase
       .from('attachments')
@@ -317,7 +367,7 @@ export class AttachmentsService {
     return data;
   }
 
-  async delete(id: string, userId?: string) {
+  async delete(id: string, userId: string) {
     const { data: att } = await this.supabase
       .from('attachments')
       .select('*')
@@ -328,9 +378,10 @@ export class AttachmentsService {
       return { success: true };
     }
 
-    if (userId && att.card_id) {
-      await this.verifyCardAccess(att.card_id, userId, true);
+    if (!att.card_id) {
+      throw new NotFoundException('Không tìm thấy thẻ chứa tệp đính kèm');
     }
+    await this.verifyCardAccess(att.card_id, userId, true);
 
     if (att.card_id) {
       const { data: c } = await this.supabase.from('cards').select('list:lists(board_id, board:boards(workspace_id))').eq('id', att.card_id).maybeSingle();
@@ -379,7 +430,7 @@ export class AttachmentsService {
     return { success: true };
   }
 
-  async download(id: string, res: any) {
+  async download(id: string, userId: string, res: any) {
     const { data: att, error } = await this.supabase
       .from('attachments')
       .select('*')
@@ -389,6 +440,12 @@ export class AttachmentsService {
     if (error || !att || !att.file_url) {
       throw new NotFoundException('Không tìm thấy tệp đính kèm');
     }
+
+    if (!att.card_id) {
+      throw new NotFoundException('Không tìm thấy thẻ chứa tệp đính kèm');
+    }
+
+    await this.verifyCardAccess(att.card_id, userId, false);
 
     const fileName = att.file_name || 'attachment';
 
@@ -400,12 +457,14 @@ export class AttachmentsService {
         const buffer = Buffer.from(matches[2], 'base64');
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', 'sandbox');
         return res.send(buffer);
       }
     }
 
-    // 2. Supabase Storage download
-    if (att.file_url.includes('/attachments/')) {
+    // 2. Supabase Storage download (chỉ tải từ Supabase Storage nội bộ của dự án)
+    if (this.isInternalSupabaseStorageUrl(att.file_url) && att.file_url.includes('/attachments/')) {
       try {
         const parts = att.file_url.split('/attachments/');
         if (parts[1]) {
@@ -418,6 +477,8 @@ export class AttachmentsService {
             const buffer = Buffer.from(await fileData.arrayBuffer());
             res.setHeader('Content-Type', fileData.type || 'application/octet-stream');
             res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', 'sandbox');
             return res.send(buffer);
           }
         }
@@ -426,12 +487,18 @@ export class AttachmentsService {
       }
     }
 
-    // 3. Fallback redirect with download query parameter
-    let downloadUrl = att.file_url;
-    if (att.file_url.includes('/storage/v1/object/public/')) {
+    // 3. Chỉ redirect nếu là URL Supabase Storage nội bộ của dự án
+    if (this.isInternalSupabaseStorageUrl(att.file_url)) {
       const sep = att.file_url.includes('?') ? '&' : '?';
-      downloadUrl = `${att.file_url}${sep}download=${encodeURIComponent(fileName)}`;
+      const downloadUrl = `${att.file_url}${sep}download=${encodeURIComponent(fileName)}`;
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox');
+      return res.redirect(downloadUrl);
     }
-    return res.redirect(downloadUrl);
+
+    // 4. Không tự ý redirect ra domain ngoài (tránh Open Redirect)
+    throw new BadRequestException(
+      'Liên kết ngoài không hỗ trợ tải qua máy chủ. Vui lòng mở liên kết trực tiếp từ trình duyệt.',
+    );
   }
 }

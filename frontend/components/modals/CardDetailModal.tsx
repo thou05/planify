@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { apiClient } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import { createRealtimeClient } from '@/lib/supabase';
@@ -293,6 +293,37 @@ function removeVietnameseTones(str: string): string {
     .replace(/Đ/g, 'D');
 }
 
+function sortChecklistsStable(list: Checklist[]): Checklist[] {
+  return [...list]
+    .map((cl) => ({
+      ...cl,
+      items: [...(cl.items || [])].sort(
+        (a, b) => (a.position ?? 0) - (b.position ?? 0) || String(a.id).localeCompare(String(b.id)),
+      ),
+    }))
+    .sort(
+      (a, b) => (a.position ?? 0) - (b.position ?? 0) || String(a.id).localeCompare(String(b.id)),
+    );
+}
+
+function toBoardChecklists(list: Checklist[]) {
+  return list.map((cl) => ({
+    id: cl.id,
+    card_id: cl.card_id,
+    title: cl.title,
+    position: cl.position,
+    items: (cl.items || []).map((it) => ({
+      id: it.id,
+      checklist_id: it.checklist_id,
+      content: it.content,
+      is_completed: it.is_completed,
+      position: it.position,
+      due_date: it.due_date ?? null,
+      member_id: it.member_id ?? null,
+    })),
+  }));
+}
+
 export default function CardDetailModal(props: CardDetailModalProps) {
   // Each opened card owns its drafts, loading state and in-flight callbacks.
   if (!props.isOpen || !props.cardId) return null;
@@ -321,8 +352,11 @@ function CardDetailSession({
     setActiveCardId(cardId);
   }, [cardId]);
 
-  const currentCardRef = useRef(activeCardId || cardId);
-  currentCardRef.current = activeCardId || cardId;
+  const effectiveCardId = activeCardId || cardId;
+  const currentCardRef = useRef(effectiveCardId);
+  useEffect(() => {
+    currentCardRef.current = effectiveCardId;
+  }, [effectiveCardId]);
   const detailRequestVersion = useRef(0);
   const [loadError, setLoadError] = useState('');
   const [card, setCard] = useState<any>(null);
@@ -472,6 +506,35 @@ function CardDetailSession({
 
   // Checklists state
   const [checklists, setChecklists] = useState<Checklist[]>([]);
+  const checklistsRef = useRef<Checklist[]>([]);
+  const toggleSessionEpochRef = useRef(0);
+  const itemToggleVersionRef = useRef<Map<string, number>>(new Map());
+  const pendingItemDesiredRef = useRef<Map<string, boolean>>(new Map());
+  const itemInFlightRef = useRef<Set<string>>(new Set());
+  const itemLastConfirmedRef = useRef<Map<string, boolean>>(new Map());
+
+  const updateChecklists = useCallback((updater: (prev: Checklist[]) => Checklist[]) => {
+    const next = updater(checklistsRef.current);
+    checklistsRef.current = next;
+    setChecklists(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    toggleSessionEpochRef.current += 1;
+    itemToggleVersionRef.current.clear();
+    pendingItemDesiredRef.current.clear();
+    itemInFlightRef.current.clear();
+    itemLastConfirmedRef.current.clear();
+    return () => {
+      toggleSessionEpochRef.current += 1;
+      itemToggleVersionRef.current.clear();
+      pendingItemDesiredRef.current.clear();
+      itemInFlightRef.current.clear();
+      itemLastConfirmedRef.current.clear();
+    };
+  }, [effectiveCardId]);
+
   const [isAddingChecklist, setIsAddingChecklist] = useState(false);
   const [newChecklistTitle, setNewChecklistTitle] = useState('Việc cần làm');
   const [editingChecklistId, setEditingChecklistId] = useState<string | null>(null);
@@ -535,11 +598,11 @@ function CardDetailSession({
   const [aiBreakdownError, setAiBreakdownError] = useState<string | null>(null);
 
   const handleRequestAiBreakdown = async () => {
-    if (!activeCardId) return;
+    if (!effectiveCardId) return;
     try {
       setIsLoadingAiBreakdown(true);
       setAiBreakdownError(null);
-      const res = await apiClient<any>(`/ai/cards/${activeCardId}/breakdown`, {
+      const res = await apiClient<any>(`/ai/cards/${effectiveCardId}/breakdown`, {
         method: 'POST',
         data: { customPrompt: aiCustomPrompt.trim() || undefined },
       });
@@ -559,7 +622,7 @@ function CardDetailSession({
   };
 
   const handleApplyAiBreakdown = async () => {
-    if (!activeCardId || !aiBreakdownResult) return;
+    if (!effectiveCardId || !aiBreakdownResult) return;
     const selectedItems = (aiBreakdownResult.items || []).filter((i) => i.selected);
     if (selectedItems.length === 0) {
       void alertDialog({ message: 'Vui lòng chọn ít nhất 1 đầu việc để áp dụng', variant: 'warning' });
@@ -568,7 +631,7 @@ function CardDetailSession({
 
     try {
       setIsApplyingAiBreakdown(true);
-      const res = await apiClient<any>(`/ai/cards/${activeCardId}/apply-breakdown`, {
+      const res = await apiClient<any>(`/ai/cards/${effectiveCardId}/apply-breakdown`, {
         method: 'POST',
         data: {
           title: aiBreakdownResult.checklistTitle || 'AI Checklist: Kế hoạch triển khai',
@@ -581,7 +644,7 @@ function CardDetailSession({
       });
 
       if (res.success && res.data) {
-        setChecklists((prev) => [...prev, res.data]);
+        updateChecklists((prev) => [...prev, res.data]);
         setIsAiBreakdownOpen(false);
         setAiBreakdownResult(null);
         setAiCustomPrompt('');
@@ -724,11 +787,11 @@ function CardDetailSession({
   };
 
   const handleLoadMoreCardActivities = async () => {
-    if (!cardId || isLoadingMoreActivities || !hasMoreCardActivities) return;
+    if (!effectiveCardId || isLoadingMoreActivities || !hasMoreCardActivities) return;
     try {
       setIsLoadingMoreActivities(true);
       const nextPage = cardActivitiesPage + 1;
-      const res = await apiClient<ActivityItem[]>(`/cards/${cardId}/activities?limit=15&page=${nextPage}`);
+      const res = await apiClient<ActivityItem[]>(`/cards/${effectiveCardId}/activities?limit=15&page=${nextPage}`);
       if (res.success && Array.isArray(res.data)) {
         setActivities((prev) => [...prev, ...res.data]);
         setCardActivitiesPage(nextPage);
@@ -1094,15 +1157,20 @@ function CardDetailSession({
           setReminderMinutes(-1);
         }
 
-        const mappedChecklists = (c.checklists || []).map((ck: any) => ({
-          ...ck,
-          items: (ck.items || []).map((it: any) => ({
-            ...it,
-            user: it.user || it.member?.user || null,
-            member: it.member || (it.user ? { user: it.user, id: it.user.id } : null),
+        const mappedChecklists = sortChecklistsStable(
+          (c.checklists || []).map((ck: any) => ({
+            ...ck,
+            items: (ck.items || []).map((it: any) => ({
+              ...it,
+              is_completed: pendingItemDesiredRef.current.has(it.id)
+                ? pendingItemDesiredRef.current.get(it.id)!
+                : Boolean(it.is_completed),
+              user: it.user || it.member?.user || null,
+              member: it.member || (it.user ? { user: it.user, id: it.user.id } : null),
+            })),
           })),
-        }));
-        setChecklists(mappedChecklists);
+        );
+        updateChecklists(() => mappedChecklists);
         setComments(c.comments || []);
         setAttachments(c.attachments || []);
 
@@ -1158,7 +1226,7 @@ function CardDetailSession({
       setIsEditMentionOpen(false);
     } else {
       setCard(null);
-      setChecklists([]);
+      updateChecklists(() => []);
       setAssignees([]);
       setBoardMembers([]);
       setCardLabels([]);
@@ -1205,6 +1273,7 @@ function CardDetailSession({
 
     channel
       .on('broadcast', { event: 'CARD_UPDATED' }, ({ payload }) => {
+        if (payload?.senderId && currentUser?.id && payload.senderId === currentUser.id) return;
         if (payload?.cardId === currentId) {
           fetchCardDetails(currentId, true);
           fetchCardActivities(currentId, true);
@@ -1236,6 +1305,7 @@ function CardDetailSession({
 
   // Save Dates from Popup
   const handleSaveDates = async () => {
+    if (!effectiveCardId) return;
     const finalStartDate = tempEnableStart && tempStartDate ? new Date(tempStartDate).toISOString() : null;
     const finalDueDate = tempEnableDue && tempDueDate ? new Date(tempDueDate).toISOString() : null;
 
@@ -1247,7 +1317,7 @@ function CardDetailSession({
 
     try {
       setIsSaving(true);
-      await apiClient(`/cards/${cardId}`, {
+      await apiClient(`/cards/${effectiveCardId}`, {
         method: 'PATCH',
         data: {
           start_date: finalStartDate,
@@ -1261,7 +1331,7 @@ function CardDetailSession({
       setReminderAt(finalReminderAt);
       setReminderMinutes(tempReminderMinutes);
       setIsDatesModalOpen(false);
-      onCardUpdated({ id: cardId, start_date: finalStartDate, due_date: finalDueDate, reminder_at: finalReminderAt });
+      onCardUpdated({ id: effectiveCardId, start_date: finalStartDate, due_date: finalDueDate, reminder_at: finalReminderAt });
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể lưu thời hạn', variant: 'error' });
     } finally {
@@ -1271,9 +1341,10 @@ function CardDetailSession({
 
   // Remove Dates
   const handleRemoveDates = async () => {
+    if (!effectiveCardId) return;
     try {
       setIsSaving(true);
-      await apiClient(`/cards/${cardId}`, {
+      await apiClient(`/cards/${effectiveCardId}`, {
         method: 'PATCH',
         data: {
           start_date: null,
@@ -1398,6 +1469,7 @@ function CardDetailSession({
 
   // --- LABEL ACTIONS ---
   const handleToggleCardLabel = async (labelId: string) => {
+    if (!effectiveCardId) return;
     const isAssigned = cardLabels.some(
       (cl) => cl.label_id === labelId || cl.label?.id === labelId,
     );
@@ -1416,7 +1488,7 @@ function CardDetailSession({
           ...prev,
           {
             id: `temp-${Date.now()}`,
-            card_id: cardId,
+            card_id: effectiveCardId,
             label_id: labelId,
             label: labelObj,
           },
@@ -1425,7 +1497,7 @@ function CardDetailSession({
     }
 
     try {
-      const res = await apiClient<any>(`/cards/${cardId}/labels/toggle`, {
+      const res = await apiClient<any>(`/cards/${effectiveCardId}/labels/toggle`, {
         method: 'POST',
         data: { label_id: labelId },
       });
@@ -1443,7 +1515,7 @@ function CardDetailSession({
       }
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể thay đổi nhãn thẻ', variant: 'error' });
-      fetchCardDetails(cardId!, true);
+      fetchCardDetails(effectiveCardId, true);
     }
   };
 
@@ -1557,13 +1629,19 @@ function CardDetailSession({
   const sanitizeAttachmentUrl = (url?: string | null): string => {
     if (!url) return '#';
     const trimmed = url.trim();
-    if (
-      trimmed.startsWith('http://') ||
-      trimmed.startsWith('https://') ||
-      trimmed.startsWith('/') ||
-      trimmed.startsWith('data:image/')
-    ) {
+    if (/^data:image\/(png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
       return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return trimmed;
+      }
+    } catch {
+      if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+        return trimmed;
+      }
+      return '#';
     }
     return '#';
   };
@@ -1628,7 +1706,7 @@ function CardDetailSession({
 
   const handleUploadAttachment = async (file?: File) => {
     const fileToUpload = file || selectedUploadFile;
-    if (!fileToUpload || !cardId || isUploadingAttachment) return;
+    if (!fileToUpload || !effectiveCardId || isUploadingAttachment) return;
 
     if (fileToUpload.size > MAX_ATTACHMENT_SIZE_BYTES) {
       setUploadFileError(
@@ -1642,7 +1720,7 @@ function CardDetailSession({
       setUploadFileError(null);
       const formData = new FormData();
       formData.append('file', fileToUpload);
-      const res = await apiClient<CardAttachment>(`/cards/${cardId}/attachments/upload`, {
+      const res = await apiClient<CardAttachment>(`/cards/${effectiveCardId}/attachments/upload`, {
         method: 'POST',
         data: formData,
       });
@@ -1669,8 +1747,10 @@ function CardDetailSession({
 
     // 1. Data URI
     if (att.file_url.startsWith('data:')) {
+      const safeDataUrl = sanitizeAttachmentUrl(att.file_url);
+      if (safeDataUrl === '#') return;
       const a = document.createElement('a');
-      a.href = att.file_url;
+      a.href = safeDataUrl;
       a.download = fileName;
       document.body.appendChild(a);
       a.click();
@@ -1726,7 +1806,10 @@ function CardDetailSession({
           document.body.removeChild(a);
         }, 500);
       } catch (fallbackErr) {
-        window.open(att.file_url, '_blank');
+        const safeUrl = sanitizeAttachmentUrl(att.file_url);
+        if (safeUrl !== '#') {
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        }
       }
     } finally {
       setDownloadingAttachmentId(null);
@@ -1734,12 +1817,12 @@ function CardDetailSession({
   };
 
   const handleAttachLink = async () => {
-    if (!linkAttachmentUrl.trim() || !cardId || isAttachingLink) return;
+    if (!linkAttachmentUrl.trim() || !effectiveCardId || isAttachingLink) return;
     const name = linkAttachmentName.trim() || linkAttachmentUrl.trim();
 
     try {
       setIsAttachingLink(true);
-      const res = await apiClient<CardAttachment>(`/cards/${cardId}/attachments/link`, {
+      const res = await apiClient<CardAttachment>(`/cards/${effectiveCardId}/attachments/link`, {
         method: 'POST',
         data: {
           file_name: name,
@@ -1815,9 +1898,9 @@ function CardDetailSession({
     });
   };
 
-  if (!isOpen || !cardId) return null;
+  if (!isOpen || !effectiveCardId) return null;
 
-  if (!card || card.id !== (activeCardId || cardId)) {
+  if (!card || card.id !== effectiveCardId) {
     return (
       <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-70">
         <div role="dialog" aria-modal="true" aria-label="Chi tiết thẻ" aria-busy={!loadError} className="bg-white rounded-lg border border-slate-300 w-full max-w-5xl h-[88vh] max-h-[850px] flex flex-col">
@@ -1832,7 +1915,7 @@ function CardDetailSession({
             </button>
           </div>
           <div className="flex-1 flex items-center justify-center gap-3 p-6 text-sm text-slate-500">
-            {loadError ? <div role="alert">{loadError}<button className="ml-3 underline" onClick={() => void fetchCardDetails(activeCardId || cardId!)}>Thử lại</button></div> : <span role="status">Đang tải thông tin thẻ…</span>}
+            {loadError ? <div role="alert">{loadError}<button className="ml-3 underline" onClick={() => void fetchCardDetails(effectiveCardId)}>Thử lại</button></div> : <span role="status">Đang tải thông tin thẻ…</span>}
           </div>
         </div>
       </div>
@@ -1842,7 +1925,7 @@ function CardDetailSession({
 
   // --- CARD SAVE ---
   const handleSaveText = (field: 'title' | 'description') => {
-    const id = activeCardId || cardId;
+    const id = effectiveCardId;
     const value = field === 'title' ? title.trim() : description.trim();
     if (field === 'title' && !value) { setTextSaveError('Tiêu đề không được để trống'); return; }
     const save = () => {
@@ -1865,6 +1948,7 @@ function CardDetailSession({
   };
 
   const handleToggleCompleted = async () => {
+    if (!effectiveCardId) return;
     const nextVal = !isCompleted;
     if (nextVal) {
       const activeBlockers = relations.filter(
@@ -1877,15 +1961,15 @@ function CardDetailSession({
     }
 
     setIsCompleted(nextVal);
-    onCardUpdated({ id: cardId, is_due_date_completed: nextVal, status: nextVal ? 'DONE' : 'TODO' });
+    onCardUpdated({ id: effectiveCardId, is_due_date_completed: nextVal, status: nextVal ? 'DONE' : 'TODO' });
     try {
-      await apiClient(`/cards/${cardId}`, {
+      await apiClient(`/cards/${effectiveCardId}`, {
         method: 'PATCH',
         data: { is_due_date_completed: nextVal },
       });
     } catch (err: any) {
       setIsCompleted(!nextVal);
-      onCardUpdated({ id: cardId, is_due_date_completed: !nextVal, status: !nextVal ? 'DONE' : 'TODO' });
+      onCardUpdated({ id: effectiveCardId, is_due_date_completed: !nextVal, status: !nextVal ? 'DONE' : 'TODO' });
       const activeBlockers = relations.filter(
         (r) => r.type === 'BLOCKED_BY' && !r.related_card?.is_due_date_completed && r.related_card?.status !== 'DONE'
       );
@@ -1898,15 +1982,16 @@ function CardDetailSession({
   };
 
   const handleCopyLink = () => {
-    const url = `${window.location.origin}${window.location.pathname}?cardId=${cardId}`;
+    const url = `${window.location.origin}${window.location.pathname}?cardId=${effectiveCardId}`;
     navigator.clipboard.writeText(url);
     setCopyLinkSuccess(true);
     setTimeout(() => setCopyLinkSuccess(false), 2000);
   };
 
   const handleDelete = async () => {
+    if (!effectiveCardId) return;
     try {
-      await apiClient(`/cards/${cardId}`, { method: 'DELETE' });
+      await apiClient(`/cards/${effectiveCardId}`, { method: 'DELETE' });
       onCardUpdated();
       onClose();
     } catch (err: any) {
@@ -1975,15 +2060,15 @@ function CardDetailSession({
 
   // --- CHECKLIST ACTIONS ---
   const handleCreateChecklist = async () => {
-    if (!newChecklistTitle.trim()) return;
+    if (!newChecklistTitle.trim() || !effectiveCardId) return;
     try {
-      const res = await apiClient<any>(`/cards/${cardId}/checklists`, {
+      const res = await apiClient<any>(`/cards/${effectiveCardId}/checklists`, {
         method: 'POST',
         data: { title: newChecklistTitle.trim() },
       });
       if (res.success && res.data) {
         const createdChecklist = { ...res.data, items: [] };
-        setChecklists((prev) => [...prev, createdChecklist]);
+        updateChecklists((prev) => [...prev, createdChecklist]);
         setNewChecklistTitle('Việc cần làm');
         setIsAddingChecklist(false);
         setActiveNewItemChecklistId(createdChecklist.id);
@@ -2000,7 +2085,7 @@ function CardDetailSession({
       return;
     }
     const newTitle = editingChecklistTitle.trim();
-    setChecklists((prev) =>
+    updateChecklists((prev) =>
       prev.map((cl) => (cl.id === checklistId ? { ...cl, title: newTitle } : cl)),
     );
     setEditingChecklistId(null);
@@ -2017,13 +2102,19 @@ function CardDetailSession({
   };
 
   const handleDeleteChecklist = async (checklistId: string) => {
-    setChecklists((prev) => prev.filter((cl) => cl.id !== checklistId));
+    const targetChecklist = checklistsRef.current.find((cl) => cl.id === checklistId);
+    for (const item of targetChecklist?.items || []) {
+      pendingItemDesiredRef.current.delete(item.id);
+      itemToggleVersionRef.current.delete(item.id);
+      itemLastConfirmedRef.current.delete(item.id);
+    }
+    updateChecklists((prev) => prev.filter((cl) => cl.id !== checklistId));
     try {
       await apiClient(`/checklists/${checklistId}`, { method: 'DELETE' });
       onCardUpdated();
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể xóa checklist', variant: 'error' });
-      fetchCardDetails(cardId, true);
+      if (effectiveCardId) fetchCardDetails(effectiveCardId, true);
     }
   };
 
@@ -2039,7 +2130,7 @@ function CardDetailSession({
         data: { content },
       });
       if (res.success && res.data) {
-        setChecklists((prev) =>
+        updateChecklists((prev) =>
           prev.map((cl) =>
             cl.id === checklistId
               ? { ...cl, items: [...(cl.items || []), res.data] }
@@ -2058,39 +2149,129 @@ function CardDetailSession({
     itemId: string,
     currentCompleted: boolean,
   ) => {
-    const nextCompleted = !currentCompleted;
-    setChecklists((prev) =>
+    const currentCardId = activeCardId || cardId || card?.id;
+    if (!currentCardId) return;
+    const sessionEpoch = toggleSessionEpochRef.current;
+
+    let latestCurrent: boolean;
+    if (pendingItemDesiredRef.current.has(itemId)) {
+      latestCurrent = pendingItemDesiredRef.current.get(itemId)!;
+    } else {
+      const existingItem = checklistsRef.current
+        .find((cl) => cl.id === checklistId)
+        ?.items?.find((it) => it.id === itemId);
+      latestCurrent = existingItem ? Boolean(existingItem.is_completed) : currentCompleted;
+    }
+
+    if (!itemInFlightRef.current.has(itemId) && !pendingItemDesiredRef.current.has(itemId)) {
+      itemLastConfirmedRef.current.set(itemId, latestCurrent);
+    }
+
+    const nextCompleted = !latestCurrent;
+    const version = (itemToggleVersionRef.current.get(itemId) || 0) + 1;
+    itemToggleVersionRef.current.set(itemId, version);
+    pendingItemDesiredRef.current.set(itemId, nextCompleted);
+
+    const nextChecklists = updateChecklists((prev) =>
       prev.map((cl) =>
         cl.id === checklistId
           ? {
-            ...cl,
-            items: cl.items.map((item) =>
-              item.id === itemId ? { ...item, is_completed: nextCompleted } : item,
-            ),
-          }
+              ...cl,
+              items: (cl.items || []).map((item) =>
+                item.id === itemId ? { ...item, is_completed: nextCompleted } : item,
+              ),
+            }
           : cl,
       ),
     );
+    onCardUpdated?.({
+      id: currentCardId,
+      checklists: toBoardChecklists(nextChecklists),
+    });
 
+    if (itemInFlightRef.current.has(itemId)) {
+      return;
+    }
+
+    itemInFlightRef.current.add(itemId);
     try {
-      await apiClient(`/checklist-items/${itemId}`, {
-        method: 'PATCH',
-        data: { is_completed: nextCompleted },
-      });
-      onCardUpdated();
-    } catch {
-      setChecklists((prev) =>
-        prev.map((cl) =>
-          cl.id === checklistId
-            ? {
-              ...cl,
-              items: cl.items.map((item) =>
-                item.id === itemId ? { ...item, is_completed: currentCompleted } : item,
+      while (true) {
+        if (
+          toggleSessionEpochRef.current !== sessionEpoch ||
+          currentCardRef.current !== currentCardId
+        ) {
+          break;
+        }
+
+        const targetCompleted = pendingItemDesiredRef.current.get(itemId);
+        const targetVersion = itemToggleVersionRef.current.get(itemId);
+        if (targetCompleted === undefined || targetVersion === undefined) {
+          break;
+        }
+
+        try {
+          await apiClient(`/checklist-items/${itemId}`, {
+            method: 'PATCH',
+            data: { is_completed: targetCompleted },
+          });
+
+          if (
+            toggleSessionEpochRef.current !== sessionEpoch ||
+            currentCardRef.current !== currentCardId
+          ) {
+            break;
+          }
+
+          itemLastConfirmedRef.current.set(itemId, targetCompleted);
+
+          if (itemToggleVersionRef.current.get(itemId) === targetVersion) {
+            pendingItemDesiredRef.current.delete(itemId);
+            break;
+          }
+        } catch (err: any) {
+          if (
+            toggleSessionEpochRef.current !== sessionEpoch ||
+            currentCardRef.current !== currentCardId
+          ) {
+            break;
+          }
+
+          if (itemToggleVersionRef.current.get(itemId) === targetVersion) {
+            pendingItemDesiredRef.current.delete(itemId);
+            const fallbackCompleted =
+              itemLastConfirmedRef.current.get(itemId) ?? !targetCompleted;
+
+            const revertedChecklists = updateChecklists((prev) =>
+              prev.map((cl) =>
+                cl.id === checklistId
+                  ? {
+                      ...cl,
+                      items: (cl.items || []).map((item) =>
+                        item.id === itemId ? { ...item, is_completed: fallbackCompleted } : item,
+                      ),
+                    }
+                  : cl,
               ),
-            }
-            : cl,
-        ),
-      );
+            );
+            onCardUpdated?.({
+              id: currentCardId,
+              checklists: toBoardChecklists(revertedChecklists),
+            });
+            void alertDialog({
+              message: err?.message || 'Không thể cập nhật trạng thái mục công việc',
+              variant: 'error',
+            });
+            break;
+          }
+        }
+      }
+    } finally {
+      if (
+        toggleSessionEpochRef.current === sessionEpoch &&
+        currentCardRef.current === currentCardId
+      ) {
+        itemInFlightRef.current.delete(itemId);
+      }
     }
   };
 
@@ -2100,7 +2281,7 @@ function CardDetailSession({
       return;
     }
     const newContent = editingItemContent.trim();
-    setChecklists((prev) =>
+    updateChecklists((prev) =>
       prev.map((cl) =>
         cl.id === checklistId
           ? {
@@ -2126,7 +2307,10 @@ function CardDetailSession({
   };
 
   const handleDeleteChecklistItem = async (checklistId: string, itemId: string) => {
-    setChecklists((prev) =>
+    pendingItemDesiredRef.current.delete(itemId);
+    itemToggleVersionRef.current.delete(itemId);
+    itemLastConfirmedRef.current.delete(itemId);
+    updateChecklists((prev) =>
       prev.map((cl) =>
         cl.id === checklistId
           ? { ...cl, items: cl.items.filter((item) => item.id !== itemId) }
@@ -2139,7 +2323,7 @@ function CardDetailSession({
       onCardUpdated();
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể xóa mục công việc', variant: 'error' });
-      fetchCardDetails(cardId, true);
+      if (effectiveCardId) fetchCardDetails(effectiveCardId, true);
     }
   };
 
@@ -2151,7 +2335,7 @@ function CardDetailSession({
   ) => {
     const finalDueDate = newDueDate ? new Date(newDueDate).toISOString() : null;
 
-    setChecklists((prev) =>
+    updateChecklists((prev) =>
       prev.map((cl) =>
         cl.id === checklistId
           ? {
@@ -2173,7 +2357,7 @@ function CardDetailSession({
       onCardUpdated();
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể lưu thời hạn mục', variant: 'error' });
-      fetchCardDetails(cardId!, true);
+      if (effectiveCardId) fetchCardDetails(effectiveCardId, true);
     }
   };
 
@@ -2213,7 +2397,7 @@ function CardDetailSession({
         ) || null
       : null;
 
-    setChecklists((prev) =>
+    updateChecklists((prev) =>
       prev.map((cl) =>
         cl.id === checklistId
           ? {
@@ -2395,11 +2579,11 @@ function CardDetailSession({
 
   const handleSubmitComment = async () => {
     const content = commentText.trim();
-    if (!content || !cardId || isSubmittingComment || !allowComment) return;
+    if (!content || !effectiveCardId || isSubmittingComment || !allowComment) return;
 
     try {
       setIsSubmittingComment(true);
-      const res = await apiClient<CardComment>(`/cards/${cardId}/comments`, {
+      const res = await apiClient<CardComment>(`/cards/${effectiveCardId}/comments`, {
         method: 'POST',
         data: { content },
       });
@@ -2410,7 +2594,7 @@ function CardDetailSession({
         setIsMentionOpen(false);
         setMentionStartIndex(-1);
         onCardUpdated();
-        fetchCardActivities(cardId);
+        fetchCardActivities(effectiveCardId);
       }
     } catch (err: any) {
       void alertDialog({ message: err.message || 'Không thể gửi bình luận', variant: 'error' });
@@ -4587,7 +4771,7 @@ function CardDetailSession({
                 </div>
                 <button
                   type="button"
-                  onClick={() => cardId && fetchCardActivities(cardId)}
+                  onClick={() => effectiveCardId && fetchCardActivities(effectiveCardId)}
                   disabled={isLoadingActivities}
                   className="p-1 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
                   title="Làm mới hoạt động"
@@ -5866,7 +6050,7 @@ function CardDetailSession({
               {/* Body */}
               <div className="p-4 space-y-3">
                 <div className="text-xs font-medium text-slate-600 line-clamp-1 italic">
-                  "{activeItemDate.item.content}"
+                  &ldquo;{activeItemDate.item.content}&rdquo;
                 </div>
 
                 <div className="space-y-1.5">
