@@ -165,6 +165,15 @@ export class AnalyticsService {
       .eq('user_id', userId)
       .maybeSingle();
 
+    const isGuest =
+      !isWorkspaceOwner && !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST');
+
+    if (isGuest) {
+      throw new ForbiddenException(
+        'Khách (Guest) không có quyền xem thống kê hoặc sử dụng phân tích AI của bảng này',
+      );
+    }
+
     const isBoardMember = !!boardMember;
     const isWorkspaceNonGuest =
       !!wsMember && wsMember.role !== 'GUEST' && board.visibility !== 'PRIVATE';
@@ -190,8 +199,6 @@ export class AnalyticsService {
       );
     }
 
-    const isGuest =
-      !isWorkspaceOwner && (!wsMember || wsMember.role === 'GUEST');
     const canManageBoard =
       isWorkspaceOwner ||
       isWorkspaceAdmin ||
@@ -415,10 +422,12 @@ export class AnalyticsService {
 
         // Lấy danh sách thẻ quá hạn hoặc sắp đến hạn để cảnh báo
         if (!isDone && (dueDate < now || dueDate <= twoDaysLater)) {
-          const assignees = (card.card_assignees || [])
-            .map((ca: any) => ca.user || ca.board_member?.user)
-            .filter(Boolean)
-            .map((u: any) => ({ name: u.name, avatar: u.avatar }));
+          const assignees = canEdit
+            ? (card.card_assignees || [])
+                .map((ca: any) => ca.user || ca.board_member?.user)
+                .filter(Boolean)
+                .map((u: any) => ({ name: u.name, avatar: u.avatar }))
+            : [];
 
           urgentCards.push({
             id: card.id,

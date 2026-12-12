@@ -199,6 +199,11 @@ interface CardDetailModalProps {
   canComment?: boolean;
   canManageBoard?: boolean;
   isGuest?: boolean;
+  canViewActivities?: boolean;
+  canUseAi?: boolean;
+  canRunAutomations?: boolean;
+  isPublicNonMember?: boolean;
+  showOnlinePresence?: boolean;
 }
 
 const LABEL_COLOR_PALETTE = [
@@ -351,6 +356,11 @@ function CardDetailSession({
   canComment: canCommentProp,
   canManageBoard = false,
   isGuest = false,
+  canViewActivities: canViewActivitiesProp,
+  canUseAi: canUseAiProp,
+  canRunAutomations: canRunAutomationsProp,
+  isPublicNonMember = false,
+  showOnlinePresence: showOnlinePresenceProp,
 }: CardDetailModalProps) {
   const [activeCardId, setActiveCardId] = useState<string | null>(cardId);
 
@@ -367,8 +377,16 @@ function CardDetailSession({
   const [loadError, setLoadError] = useState('');
   const [card, setCard] = useState<any>(null);
   const isArchived = Boolean(card?.list?.board?.is_archived);
-  const defaultAllowComment = !isArchived && canComment({ isArchived });
+  const defaultAllowComment = !isArchived && canComment({ isArchived, isPublicNonMember });
   const allowComment = !isArchived && (canCommentProp ?? defaultAllowComment);
+  const allowViewActivities = canViewActivitiesProp ?? (!isGuest && !isPublicNonMember);
+  const allowUseAi = !isArchived && (canUseAiProp ?? (!isGuest && canEdit));
+  const allowRunAutomations = !isArchived && (canRunAutomationsProp ?? (!isGuest && canEdit));
+  const allowShowPresence = showOnlinePresenceProp ?? (!isPublicNonMember && (!isGuest || canEdit));
+  const allowViewActivitiesRef = useRef(allowViewActivities);
+  useEffect(() => {
+    allowViewActivitiesRef.current = allowViewActivities;
+  }, [allowViewActivities]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -605,7 +623,7 @@ function CardDetailSession({
   const [aiBreakdownError, setAiBreakdownError] = useState<string | null>(null);
 
   const handleRequestAiBreakdown = async () => {
-    if (!effectiveCardId) return;
+    if (!allowUseAi || !effectiveCardId) return;
     try {
       setIsLoadingAiBreakdown(true);
       setAiBreakdownError(null);
@@ -629,7 +647,7 @@ function CardDetailSession({
   };
 
   const handleApplyAiBreakdown = async () => {
-    if (!effectiveCardId || !aiBreakdownResult) return;
+    if (!allowUseAi || !effectiveCardId || !aiBreakdownResult) return;
     const selectedItems = (aiBreakdownResult.items || []).filter((i) => i.selected);
     if (selectedItems.length === 0) {
       void alertDialog({ message: 'Vui lòng chọn ít nhất 1 đầu việc để áp dụng', variant: 'warning' });
@@ -723,6 +741,18 @@ function CardDetailSession({
   const [activityTab, setActivityTab] = useState<'comments' | 'activities'>('comments');
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!allowViewActivities && activityTab === 'activities') {
+      setActivityTab('comments');
+    }
+  }, [allowViewActivities, activityTab]);
+
+  useEffect(() => {
+    if (!allowUseAi && isAiBreakdownOpen) {
+      setIsAiBreakdownOpen(false);
+    }
+  }, [allowUseAi, isAiBreakdownOpen]);
+
   const datesSectionRef = useRef<HTMLDivElement>(null);
   const relationsSectionRef = useRef<HTMLDivElement>(null);
   const checklistsSectionRef = useRef<HTMLDivElement>(null);
@@ -774,6 +804,11 @@ function CardDetailSession({
   };
 
   const fetchCardActivities = async (cId: string, silent = false) => {
+    if (!allowViewActivitiesRef.current) {
+      setActivities([]);
+      setHasMoreCardActivities(false);
+      return;
+    }
     try {
       if (!silent) setIsLoadingActivities(true);
       setCardActivitiesPage(1);
@@ -794,7 +829,7 @@ function CardDetailSession({
   };
 
   const handleLoadMoreCardActivities = async () => {
-    if (!effectiveCardId || isLoadingMoreActivities || !hasMoreCardActivities) return;
+    if (!allowViewActivitiesRef.current || !effectiveCardId || isLoadingMoreActivities || !hasMoreCardActivities) return;
     try {
       setIsLoadingMoreActivities(true);
       const nextPage = cardActivitiesPage + 1;
@@ -1083,6 +1118,10 @@ function CardDetailSession({
   const [executingCardButtonId, setExecutingCardButtonId] = useState<string | null>(null);
 
   const fetchCardButtons = async (bId: string) => {
+    if (!allowRunAutomations) {
+      setCardButtons([]);
+      return;
+    }
     try {
       const res = await apiClient<any[]>(`/boards/${bId}/automations?type=CARD_BUTTON`);
       if (res.data && Array.isArray(res.data)) {
@@ -1091,9 +1130,15 @@ function CardDetailSession({
     } catch {}
   };
 
+  useEffect(() => {
+    if (!allowRunAutomations) {
+      setCardButtons([]);
+    }
+  }, [allowRunAutomations]);
+
   const handleExecuteCardButton = async (btn: any) => {
     const currentId = activeCardId || cardId;
-    if (!currentId) return;
+    if (!allowRunAutomations || !currentId) return;
 
     setExecutingCardButtonId(btn.id);
     try {
@@ -1186,7 +1231,11 @@ function CardDetailSession({
           lastLoadedBoardIdRef.current = effectiveBoardId;
           if (canEdit) {
             fetchBoardMembers(effectiveBoardId);
+          }
+          if (allowRunAutomations) {
             fetchCardButtons(effectiveBoardId);
+          } else {
+            setCardButtons([]);
           }
           fetchBoardLabels(effectiveBoardId);
           fetchBoardCustomFields(effectiveBoardId);
@@ -1209,7 +1258,12 @@ function CardDetailSession({
     const currentId = activeCardId || cardId;
     if (isOpen && currentId) {
       fetchCardDetails(currentId);
-      fetchCardActivities(currentId);
+      if (allowViewActivities) {
+        fetchCardActivities(currentId);
+      } else {
+        setActivities([]);
+        setHasMoreCardActivities(false);
+      }
       fetchCardRelations(currentId);
       setIsAddingChecklist(false);
       setIsDatesModalOpen(false);
@@ -1263,10 +1317,12 @@ function CardDetailSession({
 
     if (realtimeUpdatedCardId && realtimeUpdatedCardId.id === currentId) {
       fetchCardDetails(currentId, true);
-      fetchCardActivities(currentId, true);
+      if (allowViewActivities) {
+        fetchCardActivities(currentId, true);
+      }
       fetchCardRelations(currentId, true);
     }
-  }, [realtimeUpdatedCardId, isOpen, activeCardId, cardId]);
+  }, [realtimeUpdatedCardId, isOpen, activeCardId, cardId, allowViewActivities]);
 
   // Direct channel realtime subscription fallback
   useEffect(() => {
@@ -1285,7 +1341,9 @@ function CardDetailSession({
         if (payload?.senderId && currentUser?.id && payload.senderId === currentUser.id) return;
         if (payload?.cardId === currentId) {
           fetchCardDetails(currentId, true);
-          fetchCardActivities(currentId, true);
+          if (allowViewActivitiesRef.current) {
+            fetchCardActivities(currentId, true);
+          }
           fetchCardRelations(currentId, true);
         }
       })
@@ -2960,6 +3018,7 @@ function CardDetailSession({
                 </button>
 
                 {/* AI Task Breakdown Button */}
+                {allowUseAi && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2972,6 +3031,7 @@ function CardDetailSession({
                   <Sparkles className="w-3.5 h-3.5 text-[#d86969] animate-pulse group-hover:scale-110 transition-transform" />
                   <span className="font-bold">AI Phân rã</span>
                 </button>
+                )}
 
                 <button
                   type="button"
@@ -3043,7 +3103,7 @@ function CardDetailSession({
                 )}
 
                 {/* Nút tự động hóa (Automation Card Buttons) */}
-                {cardButtons.map((btn) => (
+                {allowRunAutomations && cardButtons.map((btn) => (
                   <button
                     key={btn.id}
                     type="button"
@@ -3168,7 +3228,7 @@ function CardDetailSession({
                         {assignees.map((a) => {
                           const member = a.board_member;
                           const uId = a.user_id || a.user?.id || member?.user?.id || member?.user_id;
-                          const isOnline = activeUserIds?.has(uId);
+                          const isOnline = allowShowPresence && Boolean(activeUserIds?.has(uId));
                           const uName = a.user?.name || member?.user?.name || 'Thành viên';
                           const uAvatar = a.user?.avatar || member?.user?.avatar;
                           const firstLetter = uName.charAt(0).toUpperCase();
@@ -4609,7 +4669,7 @@ function CardDetailSession({
                                             setItemMemberSearchQuery('');
                                           }}
                                           className="flex items-center gap-1 pl-0.5 pr-2 py-0.5 bg-slate-100 hover:bg-slate-100 rounded-full border border-slate-200 transition-all cursor-pointer shadow-2xs"
-                                          title={`${item.member.user?.name || 'Thành viên'}${activeUserIds?.has(item.member.user?.id || (item.member as any)?.user_id) ? ' - 🟢 Đang online' : ''} - Bấm để đổi`}
+                                          title={`${item.member.user?.name || 'Thành viên'}${allowShowPresence && activeUserIds?.has(item.member.user?.id || (item.member as any)?.user_id) ? ' - 🟢 Đang online' : ''} - Bấm để đổi`}
                                         >
                                           <div className="relative shrink-0">
                                             {item.member.user?.avatar ? (
@@ -4623,7 +4683,7 @@ function CardDetailSession({
                                                 {(item.member.user?.name || 'U').charAt(0).toUpperCase()}
                                               </div>
                                             )}
-                                            {activeUserIds?.has(item.member.user?.id || (item.member as any)?.user_id) && (
+                                            {allowShowPresence && activeUserIds?.has(item.member.user?.id || (item.member as any)?.user_id) && (
                                               <span className="absolute -bottom-0.5 -right-0.5 flex h-1.5 w-1.5 z-10">
                                                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                                                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
@@ -4775,20 +4835,24 @@ function CardDetailSession({
                   <div className="w-6 h-6 rounded-lg bg-slate-100 flex items-center justify-center text-slate-900">
                     <MessageSquare className="w-3.5 h-3.5" />
                   </div>
-                  <span className="text-sm font-bold text-slate-900">Hoạt động & Bình luận</span>
+                  <span className="text-sm font-bold text-slate-900">
+                    {allowViewActivities ? 'Hoạt động & Bình luận' : 'Bình luận'}
+                  </span>
                   <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-900 text-[11px] font-bold">
-                    {comments.length + activities.length}
+                    {allowViewActivities ? comments.length + activities.length : comments.length}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => effectiveCardId && fetchCardActivities(effectiveCardId)}
-                  disabled={isLoadingActivities}
-                  className="p-1 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-                  title="Làm mới hoạt động"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingActivities ? 'animate-spin text-slate-900' : ''}`} />
-                </button>
+                {allowViewActivities && (
+                  <button
+                    type="button"
+                    onClick={() => effectiveCardId && fetchCardActivities(effectiveCardId)}
+                    disabled={isLoadingActivities}
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                    title="Làm mới hoạt động"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingActivities ? 'animate-spin text-slate-900' : ''}`} />
+                  </button>
+                )}
               </div>
 
               {/* Filter Tabs: Bình luận | Hoạt động */}
@@ -4803,16 +4867,18 @@ function CardDetailSession({
                 >
                   Bình luận ({comments.length})
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setActivityTab('activities')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${activityTab === 'activities'
-                      ? 'bg-[#87ceeb] text-slate-900 border border-[#72bde0] shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-200/70'
-                    }`}
-                >
-                  Hoạt động ({activities.length})
-                </button>
+                {allowViewActivities && (
+                  <button
+                    type="button"
+                    onClick={() => setActivityTab('activities')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${activityTab === 'activities'
+                        ? 'bg-[#87ceeb] text-slate-900 border border-[#72bde0] shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                  >
+                    Hoạt động ({activities.length})
+                  </button>
+                )}
               </div>
 
               {/* Top Comment Composer (Visible on 'comments' tab) */}
@@ -5035,7 +5101,7 @@ function CardDetailSession({
                               {authorName.charAt(0).toUpperCase()}
                             </div>
                           )}
-                          {activeUserIds?.has(cmt.user_id) && (
+                          {allowShowPresence && activeUserIds?.has(cmt.user_id) && (
                             <span
                               className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-emerald-500 rounded-full ring-1.5 ring-white z-10"
                               title="Đang hoạt động trên bảng"
@@ -5064,27 +5130,36 @@ function CardDetailSession({
                             </div>
 
                             {/* Comment Actions (Edit / Delete) */}
-                            {allowComment && isAuthor && !isEditing && (
-                              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartEditComment(cmt)}
-                                  className="p-1 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                                  title="Chỉnh sửa"
-                                >
-                                  <Edit2 className="w-2.5 h-2.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => requestDeleteComment(cmt.id)}
-                                  disabled={deletingCommentId === cmt.id}
-                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                                  title="Xóa"
-                                >
-                                  <Trash2 className="w-2.5 h-2.5" />
-                                </button>
-                              </div>
-                            )}
+                            {(() => {
+                              const canEditThisComment = allowComment && isAuthor;
+                              const canDeleteThisComment = !isArchived && ((allowComment && isAuthor) || canManageBoard);
+                              if ((!canEditThisComment && !canDeleteThisComment) || isEditing) return null;
+                              return (
+                                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  {canEditThisComment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStartEditComment(cmt)}
+                                      className="p-1 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                                      title="Chỉnh sửa"
+                                    >
+                                      <Edit2 className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                  {canDeleteThisComment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => requestDeleteComment(cmt.id)}
+                                      disabled={deletingCommentId === cmt.id}
+                                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                      title="Xóa"
+                                    >
+                                      <Trash2 className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           {/* Comment Content / Inline Edit Form */}
@@ -5172,7 +5247,7 @@ function CardDetailSession({
                     );
                   };
 
-                  if (activityTab === 'activities') {
+                  if (allowViewActivities && activityTab === 'activities') {
                     if (activities.length === 0) {
                       return (
                         <div className="py-10 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-2 bg-white/70 rounded-lg border border-dashed border-slate-200 p-4">
@@ -5235,7 +5310,7 @@ function CardDetailSession({
         )}
 
         {/* AI TASK BREAKDOWN MODAL */}
-        {isAiBreakdownOpen && (
+        {allowUseAi && isAiBreakdownOpen && (
           <div
             className="fixed inset-0 bg-slate-900/30 flex items-center justify-center p-4 z-80 animate-in fade-in duration-150"
             onClick={() => setIsAiBreakdownOpen(false)}
@@ -5614,7 +5689,7 @@ function CardDetailSession({
                                   {uName.charAt(0).toUpperCase()}
                                 </div>
                               )}
-                              {(activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
+                              {allowShowPresence && (activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
                                 <span
                                   className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 rounded-full ring-2 ring-white z-10"
                                   title="Đang online trên bảng"
@@ -5628,7 +5703,7 @@ function CardDetailSession({
                                 <span className="text-xs font-bold text-slate-900 truncate">
                                   {uName}
                                 </span>
-                                {(activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
+                                {allowShowPresence && (activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
                                   <span className="text-[10px] px-1.5 py-0.2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold shrink-0 flex items-center gap-1">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                                     Online
@@ -6261,7 +6336,7 @@ function CardDetailSession({
                                   {uName.charAt(0).toUpperCase()}
                                 </div>
                               )}
-                              {(activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
+                              {allowShowPresence && (activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
                                 <span
                                   className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 rounded-full ring-2 ring-white z-10"
                                   title="Đang online trên bảng"
@@ -6275,7 +6350,7 @@ function CardDetailSession({
                                 <span className="text-xs font-bold text-slate-900 truncate">
                                   {uName}
                                 </span>
-                                {(activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
+                                {allowShowPresence && (activeUserIds?.has(uId) || activeUserIds?.has(m.user_id) || activeUserIds?.has(m.id)) && (
                                   <span className="text-[10px] px-1.5 py-0.2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold shrink-0 flex items-center gap-1">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                                     Online

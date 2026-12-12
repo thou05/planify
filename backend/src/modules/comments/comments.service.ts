@@ -187,32 +187,53 @@ export class CommentsService {
         }
       }
 
-      // 2. Lấy danh sách thành viên trong Workspace & Owner (Chỉ áp dụng khi KHÔNG PHẢI bảng PRIVATE)
+      // 2. Lấy danh sách thành viên trong Workspace & Owner (Chỉ áp dụng khi KHÔNG PHẢI bảng PRIVATE và tác giả là thành viên chính thức Workspace)
       if (workspaceId && !isPrivateBoard) {
-        const { data: wsMembers } = await this.supabase
-          .from('workspace_members')
-          .select('user_id, user:users (id, name)')
-          .eq('workspace_id', workspaceId);
+        const [{ data: wsOwnerRow }, { data: authorWsMember }] = await Promise.all([
+          this.supabase
+            .from('workspaces')
+            .select('owner_id')
+            .eq('id', workspaceId)
+            .maybeSingle(),
+          this.supabase
+            .from('workspace_members')
+            .select('role')
+            .eq('workspace_id', workspaceId)
+            .eq('user_id', authorId)
+            .maybeSingle(),
+        ]);
 
-        if (wsMembers) {
-          for (const wm of wsMembers) {
-            const u = wm.user as any;
-            if (wm.user_id && u?.name && !usersMap.has(wm.user_id)) {
-              usersMap.set(wm.user_id, { id: wm.user_id, name: u.name });
+        const isAuthorGuest =
+          wsOwnerRow?.owner_id !== authorId &&
+          (!authorWsMember || authorWsMember.role === 'GUEST');
+
+        if (!isAuthorGuest) {
+          const { data: wsMembers } = await this.supabase
+            .from('workspace_members')
+            .select('user_id, role, user:users (id, name)')
+            .eq('workspace_id', workspaceId);
+
+          if (wsMembers) {
+            for (const wm of wsMembers) {
+              if (wm.role === 'GUEST') continue;
+              const u = wm.user as any;
+              if (wm.user_id && u?.name && !usersMap.has(wm.user_id)) {
+                usersMap.set(wm.user_id, { id: wm.user_id, name: u.name });
+              }
             }
           }
-        }
 
-        const { data: ws } = await this.supabase
-          .from('workspaces')
-          .select('owner_id, owner:users!fk_workspace_owner (id, name)')
-          .eq('id', workspaceId)
-          .maybeSingle();
+          const { data: ws } = await this.supabase
+            .from('workspaces')
+            .select('owner_id, owner:users!fk_workspace_owner (id, name)')
+            .eq('id', workspaceId)
+            .maybeSingle();
 
-        if (ws?.owner_id && !usersMap.has(ws.owner_id)) {
-          const ownerUser = ws.owner as any;
-          if (ownerUser?.name) {
-            usersMap.set(ws.owner_id, { id: ws.owner_id, name: ownerUser.name });
+          if (ws?.owner_id && !usersMap.has(ws.owner_id)) {
+            const ownerUser = ws.owner as any;
+            if (ownerUser?.name) {
+              usersMap.set(ws.owner_id, { id: ws.owner_id, name: ownerUser.name });
+            }
           }
         }
       }
@@ -382,7 +403,9 @@ export class CommentsService {
 
     const boardId = (existing.card as any)?.list?.board_id;
     const isAuthor = existing.user_id === userId;
-    if (!isAuthor) {
+    if (isAuthor) {
+      await this.verifyCardAccess(existing.card_id, userId, true, true);
+    } else {
       if (!boardId) {
         throw new ForbiddenException('Bạn không có quyền xóa bình luận này');
       }
@@ -430,9 +453,7 @@ export class CommentsService {
           'Chỉ tác giả, Quản trị viên Bảng hoặc Quản trị viên Workspace mới có quyền xóa bình luận này',
         );
       }
-    }
 
-    if (boardId) {
       await assertBoardWritable(this.supabase, boardId);
     }
 

@@ -411,7 +411,7 @@ export default function BoardCalendarView({
                         {card.listName}
                       </span>
                       <span className="text-blue-600 font-medium hover:underline">
-                        Thiết lập ngày →
+                        {!board?.is_archived && board?.canEdit ? 'Thiết lập ngày →' : 'Xem chi tiết →'}
                       </span>
                     </div>
                   </div>

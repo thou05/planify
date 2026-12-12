@@ -1,4 +1,4 @@
-import { assertBoardRead } from '../../common/board-access';
+import { assertBoardRead, resolveBoardAccessContext } from '../../common/board-access';
 import { Injectable, Logger, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateActivityDto } from './dto/create-activity.dto';
@@ -167,7 +167,15 @@ export class ActivitiesService {
       if (!boardId) {
         throw new NotFoundException('Không tìm thấy Bảng chứa Thẻ này');
       }
-      await assertBoardRead(this.supabase, boardId, userId);
+      const access = await resolveBoardAccessContext(this.supabase, boardId, userId);
+      if (access.isGuest || access.isPublicNonMember) {
+        throw new ForbiddenException(
+          'Khách (Guest) hoặc người dùng ngoài không có quyền xem lịch sử hoạt động của Thẻ này',
+        );
+      }
+      if (!access.canRead) {
+        throw new ForbiddenException('Bạn không có quyền truy cập lịch sử hoạt động của Thẻ này');
+      }
     }
 
     const safeLimit = Math.min(Math.max(1, Number(limit) || 15), 50);
@@ -251,56 +259,20 @@ export class ActivitiesService {
   }
 
   private async verifyBoardActivityAccess(boardId: string, userId: string): Promise<{ canEdit: boolean }> {
-    const { data: board, error } = await this.supabase
-      .from('boards')
-      .select('id, visibility, workspace_id, workspace:workspaces(owner_id)')
-      .eq('id', boardId)
-      .maybeSingle();
+    const access = await resolveBoardAccessContext(this.supabase, boardId, userId);
 
-    if (error || !board) {
-      throw new NotFoundException('Không tìm thấy bảng');
+    // Chỉ thành viên chính thức Workspace có quyền đọc bảng mới được xem lịch sử hoạt động Bảng
+    if (access.isGuest || access.isPublicNonMember) {
+      throw new ForbiddenException(
+        'Khách (Guest) hoặc người dùng ngoài không có quyền xem lịch sử hoạt động của Bảng này',
+      );
     }
 
-    const isWorkspaceOwner = (board.workspace as any)?.owner_id === userId;
-    if (isWorkspaceOwner) {
-      return { canEdit: true };
-    }
-
-    const [{ data: boardMember }, { data: wsMember }] = await Promise.all([
-      this.supabase
-        .from('board_members')
-        .select('id, role')
-        .eq('board_id', boardId)
-        .eq('user_id', userId)
-        .maybeSingle(),
-      board.workspace_id
-        ? this.supabase
-            .from('workspace_members')
-            .select('id, role')
-            .eq('workspace_id', board.workspace_id)
-            .eq('user_id', userId)
-            .maybeSingle()
-        : Promise.resolve({ data: null }),
-    ]);
-
-    const isWorkspaceAdmin = wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
-    const isWorkspaceMember = Boolean(isWorkspaceAdmin || (wsMember && wsMember.role !== 'GUEST'));
-    const isBoardMember = Boolean(boardMember);
-    const isPublicNonMember = !isBoardMember && !isWorkspaceMember;
-
-    // Chặn người ngoài (non-member) xem lịch sử hoạt động bảng, kể cả bảng PUBLIC
-    if (isPublicNonMember) {
-      throw new ForbiddenException('Bạn không có quyền xem lịch sử hoạt động của bảng này');
-    }
-
-    if (board.visibility === 'PRIVATE' && !isBoardMember && !isWorkspaceAdmin) {
+    if (!access.canRead) {
       throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
     }
 
-    const role = boardMember?.role;
-    const canEdit = isWorkspaceAdmin || role === 'ADMIN' || role === 'EDITOR' || role === 'MEMBER';
-
-    return { canEdit };
+    return { canEdit: access.canEdit };
   }
 
   /**
@@ -402,8 +374,8 @@ export class ActivitiesService {
           .eq('user_id', userId)
           .maybeSingle();
 
-        if (!member) {
-          throw new ForbiddenException('Bạn không có quyền truy cập hoạt động của Không gian làm việc này hoặc đã bị xóa');
+        if (!member || member.role === 'GUEST') {
+          throw new ForbiddenException('Khách (Guest) hoặc người dùng ngoài không có quyền truy cập hoạt động của Không gian làm việc này');
         }
       }
     }
@@ -433,7 +405,7 @@ export class ActivitiesService {
         action,
         target_type,
         created_at,
-        user:users (id, name, avatar, email)
+        user:users (id, name, avatar)
       `)
       .eq('workspace_id', workspaceId)
       .in('target_type', allowedTargets)
@@ -457,6 +429,7 @@ export class ActivitiesService {
     const safePage = Math.max(1, Number(page) || 1);
     const from = (safePage - 1) * safeLimit;
     const to = from + safeLimit - 1;
+    const queryTo = Math.min(to + 100, 299);
 
     const { data, error } = await this.supabase
       .from('activity_logs')
@@ -467,19 +440,166 @@ export class ActivitiesService {
         action,
         target_type,
         created_at,
-        user:users (id, name, avatar, email),
+        user:users (id, name, avatar),
         workspace:workspaces (id, name)
       `)
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
-      .range(from, to);
+      .range(0, queryTo);
 
     if (error) {
       this.logger.error(`Error fetching personal activities: ${error.message}`);
       return [];
     }
 
-    const items = (data as unknown as ActivityLogItem[]) || [];
-    return this.enrichActivitiesWithMetadata(items);
+    const rawItems = (data as unknown as ActivityLogItem[]) || [];
+    if (rawItems.length === 0) {
+      return [];
+    }
+
+    // Kiểm tra quyền truy cập hiện tại của user đối với các workspace & board xuất hiện trong items
+    const workspaceIdSet = new Set<string>();
+    const cardIds: string[] = [];
+    const directBoardIds = new Set<string>();
+
+    for (const item of rawItems) {
+      if (item.workspace_id) workspaceIdSet.add(item.workspace_id);
+      if (item.target_type?.startsWith('workspace:')) {
+        const wId = item.target_type.replace('workspace:', '').trim();
+        if (wId) workspaceIdSet.add(wId);
+      } else if (item.target_type?.startsWith('board:')) {
+        const bId = item.target_type.replace('board:', '').trim();
+        if (bId) directBoardIds.add(bId);
+      } else if (item.target_type?.startsWith('card:')) {
+        const cId = item.target_type.replace('card:', '').trim();
+        if (cId && !cardIds.includes(cId)) cardIds.push(cId);
+      }
+    }
+
+    const cardToBoardId = new Map<string, string>();
+    const allBoardIdSet = new Set<string>(directBoardIds);
+
+    if (cardIds.length > 0) {
+      const { data: cards } = await this.supabase
+        .from('cards')
+        .select('id, list:lists(board_id)')
+        .in('id', cardIds);
+
+      for (const c of (cards as any[]) || []) {
+        const bId = c.list?.board_id;
+        if (bId) {
+          cardToBoardId.set(c.id, bId);
+          allBoardIdSet.add(bId);
+        }
+      }
+    }
+
+    const allBoardIds = Array.from(allBoardIdSet);
+    const boardRecords = new Map<string, { id: string; visibility: string; workspace_id: string | null }>();
+    const boardMemberSet = new Set<string>();
+
+    if (allBoardIds.length > 0) {
+      const [{ data: boards }, { data: boardMembers }] = await Promise.all([
+        this.supabase
+          .from('boards')
+          .select('id, visibility, workspace_id')
+          .in('id', allBoardIds),
+        this.supabase
+          .from('board_members')
+          .select('board_id')
+          .eq('user_id', userId)
+          .in('board_id', allBoardIds),
+      ]);
+
+      for (const b of (boards as any[]) || []) {
+        boardRecords.set(b.id, b);
+        if (b.workspace_id) workspaceIdSet.add(b.workspace_id);
+      }
+      for (const bm of (boardMembers as any[]) || []) {
+        if (bm.board_id) boardMemberSet.add(bm.board_id);
+      }
+    }
+
+    const allWorkspaceIds = Array.from(workspaceIdSet);
+    const regularWorkspaceSet = new Set<string>();
+    const adminWorkspaceSet = new Set<string>();
+
+    if (allWorkspaceIds.length > 0) {
+      const [{ data: ownedWorkspaces }, { data: wsMembers }] = await Promise.all([
+        this.supabase
+          .from('workspaces')
+          .select('id, owner_id')
+          .in('id', allWorkspaceIds)
+          .eq('owner_id', userId),
+        this.supabase
+          .from('workspace_members')
+          .select('workspace_id, role')
+          .eq('user_id', userId)
+          .in('workspace_id', allWorkspaceIds),
+      ]);
+
+      for (const w of (ownedWorkspaces as any[]) || []) {
+        regularWorkspaceSet.add(w.id);
+        adminWorkspaceSet.add(w.id);
+      }
+      for (const wm of (wsMembers as any[]) || []) {
+        if (wm.role === 'OWNER' || wm.role === 'ADMIN') {
+          regularWorkspaceSet.add(wm.workspace_id);
+          adminWorkspaceSet.add(wm.workspace_id);
+        } else if (wm.role && wm.role !== 'GUEST') {
+          regularWorkspaceSet.add(wm.workspace_id);
+        }
+      }
+    }
+
+    const canReadBoardId = (boardId: string): boolean => {
+      const b = boardRecords.get(boardId);
+      if (!b) return false;
+      if (b.workspace_id && adminWorkspaceSet.has(b.workspace_id)) return true;
+      if (boardMemberSet.has(b.id)) return true;
+      if (b.visibility === 'PUBLIC') return true;
+      if (b.workspace_id && regularWorkspaceSet.has(b.workspace_id) && b.visibility !== 'PRIVATE') {
+        return true;
+      }
+      return false;
+    };
+
+    const filteredItems: ActivityLogItem[] = [];
+    for (const item of rawItems) {
+      const hasWorkspaceAccess = Boolean(
+        item.workspace_id && regularWorkspaceSet.has(item.workspace_id),
+      );
+
+      if (item.target_type?.startsWith('card:')) {
+        const cId = item.target_type.replace('card:', '').trim();
+        const bId = cardToBoardId.get(cId);
+        if (bId) {
+          if (!canReadBoardId(bId)) continue;
+        } else if (!hasWorkspaceAccess) {
+          continue;
+        }
+      } else if (item.target_type?.startsWith('board:')) {
+        const bId = item.target_type.replace('board:', '').trim();
+        if (boardRecords.has(bId)) {
+          if (!canReadBoardId(bId)) continue;
+        } else if (!hasWorkspaceAccess) {
+          continue;
+        }
+      } else if (item.target_type?.startsWith('workspace:')) {
+        const wId = item.target_type.replace('workspace:', '').trim() || item.workspace_id;
+        if (!wId || !regularWorkspaceSet.has(wId)) continue;
+      } else if (item.workspace_id && !hasWorkspaceAccess) {
+        continue;
+      }
+
+      if (!hasWorkspaceAccess) {
+        item.workspace = null;
+      }
+
+      filteredItems.push(item);
+    }
+
+    const pagedItems = filteredItems.slice(from, to + 1);
+    return this.enrichActivitiesWithMetadata(pagedItems);
   }
 }

@@ -169,8 +169,19 @@ export class AiService {
           .maybeSingle()
       : { data: null };
 
-    if (wsMember && (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN')) {
+    const isWorkspaceAdmin = Boolean(
+      wsMember && (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN'),
+    );
+    if (isWorkspaceAdmin) {
       return board;
+    }
+
+    const isGuest =
+      !isWorkspaceOwner && !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST');
+    if (isGuest) {
+      throw new ForbiddenException(
+        'Tính năng AI chỉ dành cho Thành viên chính thức của Không gian làm việc',
+      );
     }
 
     // 1. Kiểm tra trực tiếp trong board_members

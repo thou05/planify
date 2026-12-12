@@ -129,7 +129,7 @@ export class CardRelationsService {
    * Lấy danh sách tất cả quan hệ của một thẻ
    */
   async getCardRelations(cardId: string, userId: string) {
-    await this.verifyCardAccess(cardId, userId);
+    const { boardId: currentBoardId } = await this.verifyCardAccess(cardId, userId);
 
     const { data: relations, error } = await this.supabase
       .from('card_relations')
@@ -183,7 +183,101 @@ export class CardRelationsService {
       throw new BadRequestException(error.message || 'Không thể lấy danh sách quan hệ thẻ');
     }
 
-    return relations || [];
+    const list = relations || [];
+    if (list.length === 0) {
+      return [];
+    }
+
+    const getRelatedBoardId = (r: any): string | null => {
+      const relCard = Array.isArray(r?.related_card) ? r.related_card[0] : r?.related_card;
+      const relList = Array.isArray(relCard?.list) ? relCard.list[0] : relCard?.list;
+      return relList?.board_id || null;
+    };
+
+    const otherBoardIds = Array.from(
+      new Set(
+        list
+          .map(getRelatedBoardId)
+          .filter((bId): bId is string => Boolean(bId) && bId !== currentBoardId),
+      ),
+    );
+
+    if (otherBoardIds.length === 0) {
+      return list;
+    }
+
+    // Batch query target boards + user's board_memberships + workspace_memberships (tránh N+1)
+    const [{ data: targetBoards }, { data: userBoardMemberships }] = await Promise.all([
+      this.supabase
+        .from('boards')
+        .select('id, workspace_id, visibility, workspace:workspaces (owner_id)')
+        .in('id', otherBoardIds),
+      this.supabase
+        .from('board_members')
+        .select('board_id')
+        .eq('user_id', userId)
+        .in('board_id', otherBoardIds),
+    ]);
+
+    const targetWorkspaceIds = Array.from(
+      new Set(
+        (targetBoards || [])
+          .map((b: any) => b.workspace_id)
+          .filter((wsId: any): wsId is string => Boolean(wsId)),
+      ),
+    );
+
+    const { data: userWsMemberships } =
+      targetWorkspaceIds.length > 0
+        ? await this.supabase
+            .from('workspace_members')
+            .select('workspace_id, role')
+            .eq('user_id', userId)
+            .in('workspace_id', targetWorkspaceIds)
+        : { data: [] };
+
+    const boardMemberSet = new Set(
+      (userBoardMemberships || []).map((bm: any) => bm.board_id),
+    );
+    const wsRoleMap = new Map<string, string>(
+      (userWsMemberships || []).map((wm: any) => [wm.workspace_id, wm.role]),
+    );
+
+    const readableBoardIds = new Set<string>([currentBoardId]);
+    for (const tb of (targetBoards || []) as any[]) {
+      const wsObj = Array.isArray(tb.workspace) ? tb.workspace[0] : tb.workspace;
+      if (wsObj?.owner_id === userId) {
+        readableBoardIds.add(tb.id);
+        continue;
+      }
+
+      if (boardMemberSet.has(tb.id)) {
+        readableBoardIds.add(tb.id);
+        continue;
+      }
+
+      const wsRole = tb.workspace_id ? wsRoleMap.get(tb.workspace_id) : undefined;
+      if (wsRole === 'OWNER' || wsRole === 'ADMIN') {
+        readableBoardIds.add(tb.id);
+        continue;
+      }
+
+      if (wsRole && wsRole !== 'GUEST') {
+        if (tb.visibility !== 'PRIVATE') {
+          readableBoardIds.add(tb.id);
+        }
+        continue;
+      }
+
+      if (tb.visibility === 'PUBLIC') {
+        readableBoardIds.add(tb.id);
+      }
+    }
+
+    return list.filter((r: any) => {
+      const relBoardId = getRelatedBoardId(r);
+      return Boolean(relBoardId && readableBoardIds.has(relBoardId));
+    });
   }
 
   /**
@@ -476,7 +570,7 @@ export class CardRelationsService {
    * Tìm kiếm các thẻ ứng viên để thêm quan hệ (cùng Workspace hoặc Bảng)
    */
   async searchCandidateCards(cardId: string, query: string = '', userId: string) {
-    const { boardId: currentBoardId, workspaceId } = await this.verifyCardAccess(cardId, userId, false);
+    const { boardId: currentBoardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
 
     // Lấy danh sách ID các thẻ đã được liên kết với thẻ hiện tại để loại trừ
     const { data: existingRelations } = await this.supabase
@@ -495,10 +589,10 @@ export class CardRelationsService {
 
     let boardIds: string[] = [];
     if (workspaceId) {
-      // Lấy tất cả các board trong workspace kèm visibility để lọc đúng quyền đọc
+      // Lấy tất cả các board trong workspace kèm visibility & is_archived để lọc đúng quyền đọc
       const { data: boards } = await this.supabase
         .from('boards')
-        .select('id, visibility')
+        .select('id, visibility, is_archived')
         .eq('workspace_id', workspaceId);
 
       const allBoards = boards || [];
@@ -533,17 +627,18 @@ export class CardRelationsService {
         workspace?.owner_id === userId ||
         wsMember?.role === 'OWNER' ||
         wsMember?.role === 'ADMIN';
-      const isWsGuest = wsMember?.role === 'GUEST';
-      const isWsRegularMember = Boolean(wsMember && !isWsGuest);
+      const isWsRegularMember = Boolean(wsMember && wsMember.role !== 'GUEST');
+      const isGuest = !isWsOwnerOrAdmin && !isWsRegularMember;
       const memberBoardIds = new Set((userBoardMembers || []).map((bm) => bm.board_id));
 
       boardIds = allBoards
-        .filter((b) => {
+        .filter((b: any) => {
+          if (b.is_archived === true) return false;
           if (isWsOwnerOrAdmin) return true;
           if (memberBoardIds.has(b.id)) return true;
-          if (isWsGuest) return false;
+          if (isGuest) return false;
           if (isWsRegularMember) return b.visibility !== 'PRIVATE';
-          return b.visibility === 'PUBLIC';
+          return false;
         })
         .map((b) => b.id);
     } else if (currentBoardId) {

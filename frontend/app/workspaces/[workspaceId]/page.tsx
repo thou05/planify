@@ -91,7 +91,12 @@ export default function WorkspaceDetailPage({
   const [hasMoreActivities, setHasMoreActivities] = useState(false);
   const [activityFilter, setActivityFilter] = useState<'all' | 'board' | 'card' | 'workspace'>('all');
 
+  const isWorkspaceGuest = Boolean(
+    workspace?.isGuest || workspace?.currentUserRole === 'GUEST'
+  );
+
   const fetchWorkspaceActivities = async () => {
+    if (isWorkspaceGuest) return;
     try {
       setIsLoadingActivities(true);
       setActivitiesPage(1);
@@ -170,7 +175,17 @@ export default function WorkspaceDetailPage({
         setAccessDenied(res.message || 'Không tìm thấy hoặc bạn không có quyền truy cập vào Không gian làm việc này.');
       }
     } catch (err: any) {
-      setAccessDenied(err?.message || 'Bạn không có quyền truy cập vào Không gian làm việc này hoặc đã bị xóa.');
+      if (err?.status === 403) {
+        setAccessDenied(
+          err?.message ||
+            'Bạn không có quyền truy cập trang Không gian làm việc này. Nếu bạn là Khách (Guest), vui lòng mở các bảng được chia sẻ trực tiếp từ Bảng điều khiển.'
+        );
+      } else {
+        setAccessDenied(
+          err?.message ||
+            'Bạn không có quyền truy cập vào Không gian làm việc này hoặc Không gian làm việc đã bị xóa.'
+        );
+      }
     } finally {
       setIsLoading(false);
     }
@@ -201,10 +216,16 @@ export default function WorkspaceDetailPage({
   }, [workspace]);
 
   useEffect(() => {
-    if (activeTab === 'activities') {
+    if (activeTab === 'activities' && workspace && !isWorkspaceGuest) {
       fetchWorkspaceActivities();
     }
-  }, [activeTab, workspaceId]);
+  }, [activeTab, workspaceId, workspace, isWorkspaceGuest]);
+
+  useEffect(() => {
+    if (isWorkspaceGuest && activeTab !== 'boards') {
+      setActiveTab('boards');
+    }
+  }, [isWorkspaceGuest, activeTab]);
 
   // Realtime workspace sync (boards, members, settings)
   useEffect(() => {
@@ -652,12 +673,15 @@ export default function WorkspaceDetailPage({
           <div className="w-12 h-12 rounded-md bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto text-rose-600">
             <ShieldAlert className="w-6 h-6" />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <h2 className="text-xl font-bold text-slate-900">
               Không thể truy cập Không gian làm việc
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-              {accessDenied || 'Bạn hiện không phải là thành viên hoặc đã bị xóa khỏi Không gian làm việc này.'}
+            <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+              {accessDenied || 'Bạn hiện không phải là thành viên chính thức hoặc đã bị xóa khỏi Không gian làm việc này.'}
+            </p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+              Nếu bạn được mời với tư cách <strong>Khách (Guest)</strong> trên một hoặc nhiều bảng, vui lòng quay về Bảng điều khiển để mở trực tiếp các bảng trong mục <em>Các bảng dạng khách</em>.
             </p>
           </div>
           <div className="pt-2 flex justify-center">
@@ -667,6 +691,38 @@ export default function WorkspaceDetailPage({
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Quay về Bảng điều khiển</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isLoading && workspace && isWorkspaceGuest) {
+    return (
+      <div className="max-w-2xl mx-auto py-16 px-4 text-center">
+        <div className="bg-white p-8 sm:p-10 rounded-lg border border-slate-200 shadow-sm space-y-5">
+          <div className="w-12 h-12 rounded-md bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-600">
+            <Kanban className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xs text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+              <span>Tài khoản Khách (Guest)</span>
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">
+              Trang Không gian làm việc chỉ dành cho Thành viên chính thức
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+              Bạn đang tham gia với vai trò Khách trên các bảng được chia sẻ cụ thể. Vui lòng truy cập trực tiếp các bảng công việc được mời thông qua mục <strong>Các bảng dạng khách</strong> tại Bảng điều khiển.
+            </p>
+          </div>
+          <div className="pt-2 flex justify-center">
+            <Link
+              href="/dashboard"
+              className="px-4 py-2 bg-[#f28d8d] hover:bg-[#e57a7a] text-white text-xs font-semibold rounded-md flex items-center gap-2 transition-colors cursor-pointer shadow-2xs"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Đi đến Bảng điều khiển</span>
             </Link>
           </div>
         </div>
@@ -793,43 +849,47 @@ export default function WorkspaceDetailPage({
             <span>Bảng công việc ({workspace?.boards?.length || 0})</span>
           </button>
 
-          <button
-            onClick={() => setActiveTab('members')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
-              activeTab === 'members'
-                ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>
-              Thành viên & Khách ({(workspace?.members?.length || 0) + (workspace?.guestCount || 0)})
-            </span>
-          </button>
+          {!isWorkspaceGuest && (
+            <>
+              <button
+                onClick={() => setActiveTab('members')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
+                  activeTab === 'members'
+                    ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>
+                  Thành viên & Khách ({(workspace?.members?.length || 0) + (workspace?.guestCount || 0)})
+                </span>
+              </button>
 
-          <button
-            onClick={() => setActiveTab('settings')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
-              activeTab === 'settings'
-                ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Cài đặt Không gian</span>
-          </button>
+              <button
+                onClick={() => setActiveTab('settings')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
+                  activeTab === 'settings'
+                    ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Cài đặt Không gian</span>
+              </button>
 
-          <button
-            onClick={() => setActiveTab('activities')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
-              activeTab === 'activities'
-                ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>Lịch sử hoạt động ({activities.length})</span>
-          </button>
+              <button
+                onClick={() => setActiveTab('activities')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer border ${
+                  activeTab === 'activities'
+                    ? 'bg-[#f28d8d] text-white border-[#d86969] shadow-2xs font-semibold'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Lịch sử hoạt động ({activities.length})</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* ==================================================================== */}
@@ -841,13 +901,15 @@ export default function WorkspaceDetailPage({
               <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 Các Bảng Kanban đang hoạt động ({workspace?.boards?.length || 0})
               </span>
-              <button
-                onClick={() => setIsArchivedBoardsOpen(true)}
-                className="px-2.5 py-1.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Archive className="w-3.5 h-3.5 text-amber-600" />
-                <span>Bảng đã lưu trữ</span>
-              </button>
+              {!isWorkspaceGuest && (
+                <button
+                  onClick={() => setIsArchivedBoardsOpen(true)}
+                  className="px-2.5 py-1.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Archive className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Bảng đã lưu trữ</span>
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
               {workspace?.boards?.map((board: any) => (
@@ -917,7 +979,7 @@ export default function WorkspaceDetailPage({
         {/* ==================================================================== */}
         {/* TAB 2: MEMBERS & GUESTS */}
         {/* ==================================================================== */}
-        {activeTab === 'members' && (
+        {activeTab === 'members' && !isWorkspaceGuest && (
           <div className="space-y-6">
             {/* Sub-tab navigation */}
             <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-md bg-slate-100 border border-slate-200">
@@ -1159,12 +1221,11 @@ export default function WorkspaceDetailPage({
                                         {workspace?.isAdmin ? (
                                           <div className="w-28">
                                             <CustomSelect
-                                              value={b.role === 'MEMBER' ? 'EDITOR' : b.role || 'EDITOR'}
+                                              value={b.role === 'VIEWER' ? 'VIEWER' : 'EDITOR'}
                                               disabled={isProcessing}
                                               onChange={(val) => handleUpdateBoardGuestRole(b.id, g.user_id, val)}
                                               options={[
                                                 { value: 'EDITOR', label: 'Editor' },
-                                                { value: 'ADMIN', label: 'Admin' },
                                                 { value: 'VIEWER', label: 'Viewer' },
                                               ]}
                                               size="sm"
@@ -1172,7 +1233,7 @@ export default function WorkspaceDetailPage({
                                           </div>
                                         ) : (
                                           <span className="text-[9px] px-1 py-0.2 rounded-xs bg-slate-200 text-slate-700 font-semibold">
-                                            {b.role === 'ADMIN' ? 'Admin' : b.role === 'VIEWER' ? 'Viewer' : 'Editor'}
+                                            {b.role === 'VIEWER' ? 'Viewer' : 'Editor'}
                                           </span>
                                         )}
                                       </div>
@@ -1313,7 +1374,7 @@ export default function WorkspaceDetailPage({
         {/* ==================================================================== */}
         {/* TAB 3: SETTINGS */}
         {/* ==================================================================== */}
-        {activeTab === 'settings' && (
+        {activeTab === 'settings' && !isWorkspaceGuest && (
           <div className="space-y-4">
             {/* General Settings */}
             <div className="bg-white p-5 sm:p-6 rounded-lg border border-slate-200">
@@ -1384,28 +1445,30 @@ export default function WorkspaceDetailPage({
             </div>
 
             {/* Leave Workspace Option */}
-            <div className="bg-white p-5 sm:p-6 rounded-lg border border-slate-200">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <LogOut className="w-4 h-4 text-slate-600" />
-                    <span>Rời khỏi Không gian làm việc</span>
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1 max-w-xl leading-relaxed">
-                    Bạn sẽ mất quyền truy cập vào các Bảng và Thẻ trong Không gian làm việc này. Nếu bạn là Chủ sở hữu, hãy chuyển giao quyền cho thành viên khác trước khi rời đi.
-                  </p>
-                </div>
+            {!isWorkspaceGuest && (
+              <div className="bg-white p-5 sm:p-6 rounded-lg border border-slate-200">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <LogOut className="w-4 h-4 text-slate-600" />
+                      <span>Rời khỏi Không gian làm việc</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 max-w-xl leading-relaxed">
+                      Bạn sẽ mất quyền truy cập vào các Bảng và Thẻ trong Không gian làm việc này. Nếu bạn là Chủ sở hữu, hãy chuyển giao quyền cho thành viên khác trước khi rời đi.
+                    </p>
+                  </div>
 
-                <button
-                  type="button"
-                  onClick={handleLeaveWorkspace}
-                  disabled={isLeaving}
-                  className="px-3.5 py-1.5 rounded-md border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-medium transition-colors cursor-pointer shrink-0"
-                >
-                  {isLeaving ? 'Đang rời...' : 'Rời Workspace'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleLeaveWorkspace}
+                    disabled={isLeaving}
+                    className="px-3.5 py-1.5 rounded-md border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-medium transition-colors cursor-pointer shrink-0"
+                  >
+                    {isLeaving ? 'Đang rời...' : 'Rời Workspace'}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Danger Zone: Delete Workspace (Owner Only) */}
             {workspace?.isOwner && (
@@ -1458,7 +1521,7 @@ export default function WorkspaceDetailPage({
         {/* ==================================================================== */}
         {/* TAB 4: ACTIVITIES */}
         {/* ==================================================================== */}
-        {activeTab === 'activities' && (
+        {activeTab === 'activities' && !isWorkspaceGuest && (
           <div className="space-y-4">
             {/* Header / Filter Toolbar Card */}
             <div className="bg-white p-5 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1607,10 +1670,24 @@ export default function WorkspaceDetailPage({
                   const boardId = act.target_meta?.board_id;
                   if (boardId) {
                     router.push(`/boards/${boardId}?cardId=${cardId}`);
+                  } else {
+                    void alertDialog({
+                      title: 'Không thể mở mục này',
+                      message: 'Bạn không còn quyền truy cập hoặc mục này đã bị xóa',
+                      variant: 'info',
+                    });
                   }
                 } else if (act.target_type.startsWith('board:')) {
                   const boardId = act.target_meta?.board_id || act.target_type.replace('board:', '');
-                  router.push(`/boards/${boardId}`);
+                  if (boardId) {
+                    router.push(`/boards/${boardId}`);
+                  } else {
+                    void alertDialog({
+                      title: 'Không thể mở mục này',
+                      message: 'Bạn không còn quyền truy cập hoặc mục này đã bị xóa',
+                      variant: 'info',
+                    });
+                  }
                 } else if (act.target_type.startsWith('workspace:') || act.workspace_id) {
                   if (act.action.includes('thành viên') || act.action.includes('vai trò') || act.action.includes('lời mời')) {
                     setActiveTab('members');
@@ -1785,8 +1862,9 @@ export default function WorkspaceDetailPage({
       />
 
       <ArchivedBoardsModal
-        isOpen={isArchivedBoardsOpen}
+        isOpen={isArchivedBoardsOpen && !isWorkspaceGuest}
         workspaceId={workspaceId}
+        isWorkspaceAdmin={Boolean(workspace?.isAdmin)}
         onClose={() => setIsArchivedBoardsOpen(false)}
         onRestored={() => fetchWorkspace()}
       />

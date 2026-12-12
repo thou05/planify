@@ -12,6 +12,14 @@ import {
   canManageBoardMembers,
   canViewShareModal,
   canComment,
+  canViewBoardActivity,
+  canViewCardActivity,
+  canViewBoardAnalytics,
+  canUseAiTools,
+  canImportExportBoard,
+  canRunBoardAutomations,
+  canToggleBoardFavorite,
+  canViewLivePresence,
   BoardPermissionContext,
   EditorJoinMode,
   canClaimEditor,
@@ -170,6 +178,7 @@ export default function BoardDetailPage({
 
   const [board, setBoard] = useState<any>(null);
   const [workspaceMembers, setWorkspaceMembers] = useState<any[]>([]);
+  const [workspaceMembersWorkspaceId, setWorkspaceMembersWorkspaceId] = useState<string | null>(null);
   const [userWorkspaces, setUserWorkspaces] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [accessDenied, setAccessDenied] = useState<string | null>(null);
@@ -265,7 +274,7 @@ export default function BoardDetailPage({
 
   const isGuest = Boolean(
     board?.isGuest ??
-      (board && !board?.isWorkspaceOwner && !isWorkspaceAdmin && !isWorkspaceMember && board?.currentUserBoardRole !== 'ADMIN')
+      (board && !board?.isWorkspaceOwner && !isWorkspaceAdmin && !isWorkspaceMember)
   );
 
   const isPublicNonMember = Boolean(
@@ -284,15 +293,17 @@ export default function BoardDetailPage({
     boardRole: board?.currentUserBoardRole || null,
     isWorkspaceOwner: Boolean(board?.isWorkspaceOwner),
     isWorkspaceAdmin,
+    isWorkspaceMember,
     isBoardMember,
     isGuest,
     isPublicNonMember,
     canEdit: board?.canEdit,
     canManageBoard: board?.canManageBoard,
     canManageMembers: board?.canManageMembers,
-    canInviteMembers: board?.canInviteMembers,
+    canInviteMembers: isGuest ? false : board?.canInviteMembers,
     canDelete: board?.canDelete,
     canChangeVisibility: board?.canChangeVisibility,
+    canComment: board?.canComment,
     canClaimEditor: board?.canClaimEditor,
     isArchived: Boolean(board?.is_archived),
     editor_join_mode: (board?.editor_join_mode as EditorJoinMode) || editorJoinMode,
@@ -311,7 +322,7 @@ export default function BoardDetailPage({
           ...prev,
           currentUserBoardRole: 'EDITOR',
           canEdit: true,
-          canInviteMembers: true,
+          canInviteMembers: !isGuest,
           isBoardMember: true,
         }));
         setEditorActionMessage('Bạn đã trở thành Biên tập viên của Bảng!');
@@ -328,7 +339,7 @@ export default function BoardDetailPage({
   };
 
   const handleRequestEditor = async () => {
-    if (!boardId || isSubmittingEditorAction) return;
+    if (!boardId || isSubmittingEditorAction || isPublicNonMember) return;
     try {
       setIsSubmittingEditorAction(true);
       setEditorActionMessage(null);
@@ -350,13 +361,30 @@ export default function BoardDetailPage({
   };
 
   const canEditBoard = !board?.is_archived && (isWorkspaceAdmin || (!isViewer && canEditBoardContent(boardPermCtx)));
-  const canManageBoardSettings = !board?.is_archived && canManageBoard(boardPermCtx);
-  const canShareOrInvite = canViewShareModal(boardPermCtx);
-  const canManageMembers = isWorkspaceAdmin || canManageBoardMembers(boardPermCtx);
+  const canManageBoardSettings = !board?.is_archived && !isGuest && canManageBoard(boardPermCtx);
+  const canShareOrInvite = !isGuest && canViewShareModal(boardPermCtx);
+  const canManageMembers = !isGuest && (isWorkspaceAdmin || canManageBoardMembers(boardPermCtx));
   const canCommentOnBoard = !board?.is_archived && canComment(boardPermCtx);
+
+  const showBoardActivity = canViewBoardActivity(boardPermCtx);
+  const showCardActivity = canViewCardActivity(boardPermCtx);
+  const showBoardAnalytics = canViewBoardAnalytics(boardPermCtx);
+  const showAiTools = canUseAiTools(boardPermCtx);
+  const showImportExport = canImportExportBoard(boardPermCtx);
+  const showAutomations = canRunBoardAutomations(boardPermCtx);
+  const showFavoriteStar = canToggleBoardFavorite(boardPermCtx);
+  const showLivePresence = canViewLivePresence(boardPermCtx);
+  const showRequestEditor =
+    !isPublicNonMember &&
+    canRequestEditor({
+      boardRole: board?.currentUserBoardRole || (isViewer ? 'VIEWER' : undefined),
+      hasPendingEditorRequest,
+      isPublicNonMember,
+    });
 
   const canChangeVisibility = Boolean(
     !board?.is_archived &&
+      !isGuest &&
       (board?.canChangeVisibility ||
         isWorkspaceAdmin ||
         board?.isWorkspaceOwner ||
@@ -365,19 +393,42 @@ export default function BoardDetailPage({
   );
 
   const hasAnyBoardMenuAction = Boolean(
-    !isPublicNonMember ||
+    showBoardActivity ||
       canManageBoardSettings ||
       (!isGuest && isWorkspaceMember) ||
-      canEditBoard ||
+      (canEditBoard && !isGuest) ||
+      showImportExport ||
       canShareOrInvite ||
       (board?.canDelete && !isGuest) ||
       (isBoardMember && !board?.canDelete)
   );
 
-  const canEditBoardRef = useRef(canEditBoard);
+  const showAutomationsRef = useRef(showAutomations);
   useEffect(() => {
-    canEditBoardRef.current = canEditBoard;
-  }, [canEditBoard]);
+    showAutomationsRef.current = showAutomations;
+  }, [showAutomations]);
+
+  useEffect(() => {
+    if (activeView === 'analytics' && !showBoardAnalytics) {
+      setActiveView('kanban');
+    }
+  }, [activeView, showBoardAnalytics]);
+
+  useEffect(() => {
+    if (!showAiTools) {
+      setIsAiMenuOpen(false);
+      setIsAiStandupOpen(false);
+      setIsRiskScannerOpen(false);
+      setIsCopilotOpen(false);
+    }
+  }, [showAiTools]);
+
+  useEffect(() => {
+    if (!showImportExport) {
+      setIsImportModalOpen(false);
+      setIsExportModalOpen(false);
+    }
+  }, [showImportExport]);
 
   const [confirmingVisibility, setConfirmingVisibility] = useState<'WORKSPACE' | 'PRIVATE' | 'PUBLIC' | null>(null);
 
@@ -425,7 +476,14 @@ export default function BoardDetailPage({
   const [hasMoreBoardActivities, setHasMoreBoardActivities] = useState(false);
   const [boardActivityFilter, setBoardActivityFilter] = useState<'all' | 'board' | 'card'>('all');
 
+  useEffect(() => {
+    if (!showBoardActivity && isBoardActivityOpen) {
+      setIsBoardActivityOpen(false);
+    }
+  }, [showBoardActivity, isBoardActivityOpen]);
+
   const fetchBoardActivities = async () => {
+    if (!showBoardActivity) return;
     try {
       setIsLoadingBoardActivities(true);
       setBoardActivitiesPage(1);
@@ -480,6 +538,7 @@ export default function BoardDetailPage({
   const [copyMode, setCopyMode] = useState<'zalo' | 'markdown' | null>(null);
 
   const handleGenerateDailyStandup = async () => {
+    if (!showAiTools) return;
     try {
       setIsLoadingAiStandup(true);
       setAiStandupError(null);
@@ -616,10 +675,24 @@ export default function BoardDetailPage({
     return () => { cancelAnimationFrame(frame); stop(); document.removeEventListener('dragover', track, true); document.removeEventListener('drop', stop, true); document.removeEventListener('dragend', stop, true); };
   }, [draggedListId, draggedSourceListId]);
   const realtimeChannelRef = useRef<any>(null);
+  const isChannelSubscribedRef = useRef<boolean>(false);
   const userRef = useRef(user);
+  const isGuestRef = useRef<boolean>(isGuest);
+  const isBoardLoaded = Boolean(board?.id && board.id === boardId);
+  const boardLoadedRef = useRef<boolean>(isBoardLoaded);
+
+  useEffect(() => {
+    isGuestRef.current = isGuest;
+  }, [isGuest]);
+
+  useEffect(() => {
+    boardLoadedRef.current = isBoardLoaded;
+  }, [isBoardLoaded]);
+
   useEffect(() => {
     userRef.current = user;
     if (user?.id) {
+      const myGuestId = typeof window !== 'undefined' ? sessionStorage.getItem('planify_guest_id') : null;
       const me: PresenceUser = {
         id: user.id,
         name: user.name || 'Thành viên',
@@ -628,14 +701,83 @@ export default function BoardDetailPage({
         online_at: new Date().toISOString(),
       };
       setActiveUsersList((prev) => {
-        const remaining = prev.filter((u) => u.id !== user.id && !u.id.startsWith('guest_'));
+        const remaining = prev.filter((u) => u.id !== user.id && (!myGuestId || u.id !== myGuestId));
         return [me, ...remaining];
       });
-      setActiveUserIds((prev) => new Set([...prev, user.id]));
+      setActiveUserIds((prev) => {
+        const next = new Set(prev);
+        if (myGuestId) next.delete(myGuestId);
+        next.add(user.id);
+        return next;
+      });
     }
   }, [user, isGuest]);
   const [activeUserIds, setActiveUserIds] = useState<Set<string>>(new Set());
   const [activeUsersList, setActiveUsersList] = useState<Array<PresenceUser>>([]);
+
+  const resolvedActiveUsers = React.useMemo<PresenceUser[]>(() => {
+    const boardMembersList = Array.isArray(board?.members) ? board.members : [];
+    const boardMemberMap = new Map<string, any>();
+    for (const m of boardMembersList) {
+      const mUserId = m?.user_id || m?.user?.id;
+      if (mUserId) {
+        boardMemberMap.set(mUserId, m);
+      }
+    }
+
+    const hasMatchingWorkspaceMembers = Boolean(
+      board?.workspace_id &&
+        workspaceMembersWorkspaceId === board.workspace_id &&
+        workspaceMembers.length > 0
+    );
+
+    const workspaceNonGuestUserIds = new Set<string>();
+    if (hasMatchingWorkspaceMembers) {
+      for (const wm of workspaceMembers) {
+        const wmUserId = wm?.user_id || wm?.user?.id;
+        if (wmUserId && wm.role !== 'GUEST') {
+          workspaceNonGuestUserIds.add(wmUserId);
+        }
+      }
+    }
+
+    const workspaceOwnerId = board?.workspace?.owner_id;
+
+    return activeUsersList.map((u) => {
+      if (u.id.startsWith('guest_')) {
+        return { ...u, isGuest: true };
+      }
+
+      if (user?.id && u.id === user.id && isBoardLoaded) {
+        return { ...u, isGuest: Boolean(isGuest) };
+      }
+
+      const boardMember = boardMemberMap.get(u.id);
+      if (boardMember && typeof boardMember.isGuest === 'boolean') {
+        return { ...u, isGuest: boardMember.isGuest };
+      }
+
+      if (workspaceOwnerId && u.id === workspaceOwnerId) {
+        return { ...u, isGuest: false };
+      }
+
+      if (hasMatchingWorkspaceMembers) {
+        return { ...u, isGuest: !workspaceNonGuestUserIds.has(u.id) };
+      }
+
+      return { ...u, isGuest: Boolean(u.isGuest) };
+    });
+  }, [
+    activeUsersList,
+    board?.members,
+    board?.workspace?.owner_id,
+    board?.workspace_id,
+    isBoardLoaded,
+    isGuest,
+    user?.id,
+    workspaceMembers,
+    workspaceMembersWorkspaceId,
+  ]);
 
   // Board in-page comprehensive filter state
   const [boardFilters, setBoardFilters] = useState<BoardFilterState>(defaultFilterState);
@@ -1087,7 +1229,10 @@ export default function BoardDetailPage({
             user: wsRes.data.owner,
           });
         }
-        setWorkspaceMembers(members);
+        if (lastFetchedWorkspaceIdRef.current === workspaceId) {
+          setWorkspaceMembers(members);
+          setWorkspaceMembersWorkspaceId(workspaceId);
+        }
       }
       if (allWsRes.success && allWsRes.data) {
         setUserWorkspaces(allWsRes.data);
@@ -1098,7 +1243,10 @@ export default function BoardDetailPage({
   };
 
   const fetchBoardButtons = async () => {
-    if (!boardId) return;
+    if (!boardId || !showAutomationsRef.current) {
+      setBoardButtons([]);
+      return;
+    }
     try {
       const res = await apiClient<any[]>(`/boards/${boardId}/automations?type=BOARD_BUTTON`);
       if (res.data && Array.isArray(res.data)) {
@@ -1108,6 +1256,7 @@ export default function BoardDetailPage({
   };
 
   const handleExecuteBoardButton = async (btn: any) => {
+    if (!showAutomations) return;
     setExecutingBoardButtonId(btn.id);
     try {
       const res = await apiClient<any>(`/automations/${btn.id}/run`, {
@@ -1127,16 +1276,19 @@ export default function BoardDetailPage({
   useEffect(() => {
     setBoard(null);
     setBoardButtons([]);
+    setWorkspaceMembers([]);
+    setWorkspaceMembersWorkspaceId(null);
+    lastFetchedWorkspaceIdRef.current = null;
     fetchBoard();
   }, [boardId]);
 
   useEffect(() => {
-    if (board?.id && canEditBoard) {
+    if (board?.id && showAutomations) {
       fetchBoardButtons();
     } else {
       setBoardButtons([]);
     }
-  }, [board?.id, canEditBoard]);
+  }, [board?.id, showAutomations]);
 
   // Realtime Dynamic Favicon & Browser Tab Title
   useEffect(() => {
@@ -1245,7 +1397,7 @@ export default function BoardDetailPage({
           id: currentU.id,
           name: currentU.name || 'Thành viên',
           avatar: currentU.avatar || null,
-          isGuest: Boolean(isGuest),
+          isGuest: Boolean(isGuestRef.current),
           online_at: new Date().toISOString(),
         };
       }
@@ -1259,16 +1411,25 @@ export default function BoardDetailPage({
       };
     };
 
+    const getOnlineTimestamp = (onlineAt?: string): number => {
+      if (!onlineAt) return 0;
+      const ts = Date.parse(onlineAt);
+      return Number.isNaN(ts) ? 0 : ts;
+    };
+
     const initialMe = getCurrentParticipant();
     if (initialMe.id) {
-      setActiveUsersList((prev) => (prev.some((u) => u.id === initialMe.id) ? prev : [initialMe, ...prev]));
-      setActiveUserIds((prev) => new Set([...prev, initialMe.id]));
+      setActiveUsersList([initialMe]);
+      setActiveUserIds(new Set([initialMe.id]));
+    } else {
+      setActiveUsersList([]);
+      setActiveUserIds(new Set());
     }
 
     const handleSyncPresence = () => {
       const state = channel.presenceState();
       const onlineIds = new Set<string>();
-      const onlineUsers: PresenceUser[] = [];
+      const usersMap = new Map<string, PresenceUser>();
 
       Object.values(state).forEach((presences: any) => {
         if (Array.isArray(presences)) {
@@ -1276,15 +1437,17 @@ export default function BoardDetailPage({
             const uid = p.id || p.user_id;
             if (uid) {
               onlineIds.add(uid);
-              if (!onlineUsers.some((u) => u.id === uid)) {
-                onlineUsers.push({
-                  id: uid,
-                  name: p.name || (p.isGuest ? 'Khách (Guest)' : 'Thành viên'),
-                  avatar: p.avatar,
-                  isGuest: Boolean(p.isGuest),
-                  color: p.color,
-                  online_at: p.online_at,
-                });
+              const candidate: PresenceUser = {
+                id: uid,
+                name: p.name || (p.isGuest ? 'Khách (Guest)' : 'Thành viên'),
+                avatar: p.avatar,
+                isGuest: Boolean(p.isGuest),
+                color: p.color,
+                online_at: p.online_at,
+              };
+              const existing = usersMap.get(uid);
+              if (!existing || getOnlineTimestamp(candidate.online_at) >= getOnlineTimestamp(existing.online_at)) {
+                usersMap.set(uid, candidate);
               }
             }
           });
@@ -1294,17 +1457,18 @@ export default function BoardDetailPage({
       const me = getCurrentParticipant();
       if (me.id) {
         onlineIds.add(me.id);
-        if (!onlineUsers.some((u) => u.id === me.id)) {
-          onlineUsers.push(me);
+        if (boardLoadedRef.current || !userRef.current?.id || !usersMap.has(me.id)) {
+          usersMap.set(me.id, me);
         }
       }
 
       setActiveUserIds(onlineIds);
-      setActiveUsersList(onlineUsers);
+      setActiveUsersList(Array.from(usersMap.values()));
     };
 
     const trackCurrentPresence = async () => {
       if (!channel) return;
+      if (!boardLoadedRef.current && userRef.current?.id) return;
       const me = getCurrentParticipant();
       try {
         await channel.track({
@@ -1344,52 +1508,56 @@ export default function BoardDetailPage({
       .on('broadcast', { event: 'USER_PRESENCE_JOIN' }, ({ payload }) => {
         const uid = payload?.user_id || payload?.id;
         if (!uid) return;
+        const incomingUser: PresenceUser = {
+          id: uid,
+          name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
+          avatar: payload.avatar,
+          isGuest: Boolean(payload.isGuest),
+          online_at: payload.online_at,
+        };
         setActiveUserIds((prev) => new Set([...prev, uid]));
         setActiveUsersList((prev) => {
-          if (prev.some((u) => u.id === uid)) return prev;
-          return [
-            ...prev,
-            {
-              id: uid,
-              name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
-              avatar: payload.avatar,
-              isGuest: Boolean(payload.isGuest),
-              online_at: payload.online_at,
-            },
-          ];
+          const exists = prev.some((u) => u.id === uid);
+          if (exists) {
+            return prev.map((u) => (u.id === uid ? { ...u, ...incomingUser } : u));
+          }
+          return [...prev, incomingUser];
         });
-        const me = getCurrentParticipant();
-        if (me.id && uid !== me.id) {
-          channel.send({
-            type: 'broadcast',
-            event: 'USER_PRESENCE_PONG',
-            payload: {
-              id: me.id,
-              user_id: me.id,
-              name: me.name,
-              avatar: me.avatar,
-              isGuest: me.isGuest,
-              online_at: me.online_at,
-            },
-          });
+        if (boardLoadedRef.current || !userRef.current?.id) {
+          const me = getCurrentParticipant();
+          if (me.id && uid !== me.id) {
+            channel.send({
+              type: 'broadcast',
+              event: 'USER_PRESENCE_PONG',
+              payload: {
+                id: me.id,
+                user_id: me.id,
+                name: me.name,
+                avatar: me.avatar,
+                isGuest: me.isGuest,
+                online_at: me.online_at,
+              },
+            });
+          }
         }
       })
       .on('broadcast', { event: 'USER_PRESENCE_PONG' }, ({ payload }) => {
         const uid = payload?.user_id || payload?.id;
         if (!uid) return;
+        const incomingUser: PresenceUser = {
+          id: uid,
+          name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
+          avatar: payload.avatar,
+          isGuest: Boolean(payload.isGuest),
+          online_at: payload.online_at,
+        };
         setActiveUserIds((prev) => new Set([...prev, uid]));
         setActiveUsersList((prev) => {
-          if (prev.some((u) => u.id === uid)) return prev;
-          return [
-            ...prev,
-            {
-              id: uid,
-              name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
-              avatar: payload.avatar,
-              isGuest: Boolean(payload.isGuest),
-              online_at: payload.online_at,
-            },
-          ];
+          const exists = prev.some((u) => u.id === uid);
+          if (exists) {
+            return prev.map((u) => (u.id === uid ? { ...u, ...incomingUser } : u));
+          }
+          return [...prev, incomingUser];
         });
       })
       .on('broadcast', { event: 'USER_PRESENCE_LEAVE' }, ({ payload }) => {
@@ -1559,9 +1727,9 @@ export default function BoardDetailPage({
       .on('broadcast', { event: 'BOARD_UPDATED' }, () => fetchBoard(true))
       .on('broadcast', { event: 'BOARD_REFRESH' }, () => fetchBoard(true))
       .on('broadcast', { event: 'AUTOMATION_EXECUTED' }, () => fetchBoard(true))
-      .on('broadcast', { event: 'AUTOMATION_CREATED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
-      .on('broadcast', { event: 'AUTOMATION_UPDATED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
-      .on('broadcast', { event: 'AUTOMATION_DELETED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
+      .on('broadcast', { event: 'AUTOMATION_CREATED' }, () => { if (showAutomationsRef.current) fetchBoardButtons(); })
+      .on('broadcast', { event: 'AUTOMATION_UPDATED' }, () => { if (showAutomationsRef.current) fetchBoardButtons(); })
+      .on('broadcast', { event: 'AUTOMATION_DELETED' }, () => { if (showAutomationsRef.current) fetchBoardButtons(); })
       .on('broadcast', { event: 'BOARD_MEMBERS_CHANGED' }, ({ payload }) => {
         const currentU = userRef.current;
         if (payload?.senderId && currentU?.id && payload.senderId === currentU.id) return;
@@ -1591,7 +1759,7 @@ export default function BoardDetailPage({
               ...prev,
               currentUserBoardRole: payload.role,
               canEdit: true,
-              canInviteMembers: true,
+              canInviteMembers: !isGuestRef.current,
               isBoardMember: true,
             }));
             setHasPendingEditorRequest(false);
@@ -1609,7 +1777,9 @@ export default function BoardDetailPage({
               ...prev,
               currentUserBoardRole: newRole,
               canEdit: newRole === 'ADMIN' || newRole === 'EDITOR' || newRole === 'MEMBER',
-              canInviteMembers: newRole === 'ADMIN' || newRole === 'EDITOR' || newRole === 'MEMBER',
+              canInviteMembers:
+                !isGuestRef.current &&
+                (newRole === 'ADMIN' || newRole === 'EDITOR' || newRole === 'MEMBER'),
               isBoardMember: true,
             }));
             if (newRole === 'EDITOR' || newRole === 'ADMIN') {
@@ -1627,7 +1797,7 @@ export default function BoardDetailPage({
             ...prev,
             currentUserBoardRole: 'EDITOR',
             canEdit: true,
-            canInviteMembers: true,
+            canInviteMembers: !isGuestRef.current,
             isBoardMember: true,
           }));
           setHasPendingEditorRequest(false);
@@ -1647,14 +1817,20 @@ export default function BoardDetailPage({
         if (!isSubscribed) return;
         console.log(`[Planify Realtime] Kênh board:${boardId} trạng thái:`, status);
         if (status === 'SUBSCRIBED') {
-          await trackCurrentPresence();
+          isChannelSubscribedRef.current = true;
+          if (boardLoadedRef.current || !userRef.current?.id) {
+            await trackCurrentPresence();
+          }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          isChannelSubscribedRef.current = false;
           console.warn(`[Planify Realtime] Kết nối gặp sự cố (${status}), tự động thử lại sau 3s...`);
           reconnectTimeout = setTimeout(() => {
             if (isSubscribed && realtimeChannelRef.current === channel) {
               channel.subscribe();
             }
           }, 3000);
+        } else if (status === 'CLOSED') {
+          isChannelSubscribedRef.current = false;
         }
       });
 
@@ -1673,7 +1849,12 @@ export default function BoardDetailPage({
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isSubscribed) {
+      if (
+        document.visibilityState === 'visible' &&
+        isSubscribed &&
+        isChannelSubscribedRef.current &&
+        (boardLoadedRef.current || !userRef.current?.id)
+      ) {
         trackCurrentPresence();
       }
     };
@@ -1683,6 +1864,8 @@ export default function BoardDetailPage({
     window.addEventListener('online', handleVisibilityChange);
 
     const heartbeatInterval = setInterval(() => {
+      if (!isChannelSubscribedRef.current) return;
+      if (!boardLoadedRef.current && userRef.current?.id) return;
       const me = getCurrentParticipant();
       if (me.id && channel) {
         channel.send({
@@ -1702,6 +1885,7 @@ export default function BoardDetailPage({
 
     return () => {
       isSubscribed = false;
+      isChannelSubscribedRef.current = false;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -1724,40 +1908,44 @@ export default function BoardDetailPage({
         realtimeChannelRef.current = null;
       }
     };
-  }, [boardId, isGuest, getGuestSessionUser]);
+  }, [boardId, getGuestSessionUser]);
 
-  // Tự động kích hoạt track presence ngay khi dữ liệu user sẵn sàng (khi đăng nhập xong hoặc token verify xong)
+  // Tự động kích hoạt track presence ngay khi dữ liệu user và board sẵn sàng (khi đăng nhập xong hoặc fetchBoard xong)
   useEffect(() => {
-    if (realtimeChannelRef.current) {
-      const guest = !user?.id ? getGuestSessionUser() : null;
-      const me = user?.id
-        ? {
-            id: user.id,
-            name: user.name || 'Thành viên',
-            avatar: user.avatar || null,
-            isGuest: Boolean(isGuest),
-            online_at: new Date().toISOString(),
-          }
-        : {
-            id: guest!.id,
-            name: guest!.name,
-            avatar: null,
-            isGuest: true,
-            online_at: new Date().toISOString(),
-          };
+    const channel = realtimeChannelRef.current;
+    if (!channel || !isChannelSubscribedRef.current) return;
+    if (!isBoardLoaded && user?.id) return;
 
-      realtimeChannelRef.current
-        .track(me)
-        .then(() => {
-          realtimeChannelRef.current?.send({
+    const guest = !user?.id ? getGuestSessionUser() : null;
+    const me = user?.id
+      ? {
+          id: user.id,
+          name: user.name || 'Thành viên',
+          avatar: user.avatar || null,
+          isGuest: Boolean(isGuest),
+          online_at: new Date().toISOString(),
+        }
+      : {
+          id: guest!.id,
+          name: guest!.name,
+          avatar: null,
+          isGuest: true,
+          online_at: new Date().toISOString(),
+        };
+
+    channel
+      .track(me)
+      .then(() => {
+        if (realtimeChannelRef.current === channel && isChannelSubscribedRef.current) {
+          channel.send({
             type: 'broadcast',
             event: 'USER_PRESENCE_JOIN',
             payload: { ...me, user_id: me.id },
           });
-        })
-        .catch(() => {});
-    }
-  }, [user?.id, user?.name, user?.avatar, isGuest, getGuestSessionUser]);
+        }
+      })
+      .catch(() => {});
+  }, [user?.id, user?.name, user?.avatar, isGuest, board?.id, isBoardLoaded, getGuestSessionUser]);
 
   // Deep linking: check URL query for ?cardId=...
   useEffect(() => {
@@ -1775,7 +1963,7 @@ export default function BoardDetailPage({
   }, [isAddingListInline]);
 
   const handleToggleFavorite = async () => {
-    if (!board) return;
+    if (!board || !showFavoriteStar) return;
     const newFav = !board.is_favorite;
     setBoard({ ...board, is_favorite: newFav });
 
@@ -2548,7 +2736,7 @@ export default function BoardDetailPage({
               )}
 
               {/* Favorite Star Button */}
-              {canEditBoard && (
+              {showFavoriteStar && (
                 <button
                   onClick={handleToggleFavorite}
                   className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-slate-400 dark:text-slate-500 hover:text-amber-500"
@@ -2728,7 +2916,7 @@ export default function BoardDetailPage({
             />
 
             {/* Standalone Analytics Button */}
-            {!isPublicNonMember && (
+            {showBoardAnalytics && (
               <button
                 type="button"
                 onClick={() => setActiveView(activeView === 'analytics' ? 'kanban' : 'analytics')}
@@ -2790,7 +2978,7 @@ export default function BoardDetailPage({
             </button>
 
             {/* AI tools */}
-            {canEditBoard && (
+            {showAiTools && (
               <div className="relative" ref={aiMenuRef}>
                 <button
                   type="button"
@@ -2860,7 +3048,7 @@ export default function BoardDetailPage({
             )}
 
             {/* Active Board Buttons */}
-            {canEditBoard && boardButtons.map((btn) => (
+            {showAutomations && boardButtons.map((btn) => (
               <button
                 key={btn.id}
                 type="button"
@@ -2891,14 +3079,14 @@ export default function BoardDetailPage({
               </button>
             )}
 
-            {(!isPublicNonMember || canShareOrInvite || hasAnyBoardMenuAction) && (
+            {(showLivePresence || canShareOrInvite || hasAnyBoardMenuAction) && (
               <div className="hidden sm:block h-4 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
             )}
 
             {/* Google Docs-Style Live Presence Bar (Avatars for active members and guests) */}
-            {!isPublicNonMember && (
+            {showLivePresence && (
               <LivePresenceBar
-                activeUsers={activeUsersList}
+                activeUsers={resolvedActiveUsers}
                 currentUserId={user?.id}
                 onOpenShareModal={canShareOrInvite ? () => setIsShareOpen(true) : undefined}
               />
@@ -2935,7 +3123,7 @@ export default function BoardDetailPage({
                       Tùy chọn bảng
                     </div>
                     <div className="max-h-[calc(100dvh-11rem)] overflow-y-auto overscroll-contain p-1 space-y-0.5">
-                      {!isPublicNonMember && (
+                      {showBoardActivity && (
                         <button
                           onClick={() => {
                             setIsBoardMenuOpen(false);
@@ -3023,7 +3211,7 @@ export default function BoardDetailPage({
                         </button>
                       )}
 
-                      {canEditBoard && (
+                      {showImportExport && (
                         <>
                           <button
                             onClick={() => {
@@ -3130,11 +3318,15 @@ export default function BoardDetailPage({
                 <Eye className="w-3.5 h-3.5" />
               </div>
               <div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">Chế độ xem:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {isPublicNonMember ? 'Chế độ xem công khai:' : 'Chế độ xem:'}
+                </span>{' '}
                 <span className="text-slate-600 dark:text-slate-300">
-                  Bạn đang xem bảng này với quyền Chỉ xem (Viewer).
+                  {isPublicNonMember
+                    ? 'Bạn đang xem bảng công khai ở chế độ Chỉ đọc.'
+                    : 'Bạn đang xem bảng này với quyền Chỉ xem (Viewer).'}
                 </span>
-                {editorActionMessage && (
+                {!isPublicNonMember && editorActionMessage && (
                   <span className="ml-2 font-medium text-emerald-600 dark:text-emerald-400 animate-in fade-in">
                     • {editorActionMessage}
                   </span>
@@ -3142,50 +3334,52 @@ export default function BoardDetailPage({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {(board?.canClaimEditor ??
-                canClaimEditor({
-                  editor_join_mode: editorJoinMode,
-                  boardRole: 'VIEWER',
-                  isWorkspaceMember,
-                  isGuest,
-                })) ? (
-                <button
-                  type="button"
-                  onClick={handleClaimEditor}
-                  disabled={isSubmittingEditorAction}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 active:scale-98 transition-all shadow-xs hover:shadow-sm cursor-pointer disabled:opacity-60"
-                  title="Tự động gia nhập bảng với quyền Biên tập viên"
-                >
-                  {isSubmittingEditorAction ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Zap className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
-                  )}
-                  <span>Tham gia làm Biên tập viên</span>
-                </button>
-              ) : hasPendingEditorRequest ? (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-800/70 select-none">
-                  <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse" />
-                  <span>Đã gửi yêu cầu quyền Biên tập (Đang chờ Admin duyệt)</span>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleRequestEditor}
-                  disabled={isSubmittingEditorAction}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 active:scale-98 transition-all shadow-2xs hover:shadow-xs cursor-pointer disabled:opacity-60"
-                  title="Gửi yêu cầu tới Quản trị viên Bảng để được cấp quyền Biên tập viên"
-                >
-                  {isSubmittingEditorAction ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500 dark:text-slate-400" />
-                  ) : (
-                    <Edit3 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-                  )}
-                  <span>Yêu cầu quyền Biên tập viên</span>
-                </button>
-              )}
-            </div>
+            {!isPublicNonMember && (
+              <div className="flex items-center gap-2 shrink-0">
+                {(board?.canClaimEditor ??
+                  canClaimEditor({
+                    editor_join_mode: editorJoinMode,
+                    boardRole: 'VIEWER',
+                    isWorkspaceMember,
+                    isGuest,
+                  })) ? (
+                  <button
+                    type="button"
+                    onClick={handleClaimEditor}
+                    disabled={isSubmittingEditorAction}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 active:scale-98 transition-all shadow-xs hover:shadow-sm cursor-pointer disabled:opacity-60"
+                    title="Tự động gia nhập bảng với quyền Biên tập viên"
+                  >
+                    {isSubmittingEditorAction ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Zap className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                    )}
+                    <span>Tham gia làm Biên tập viên</span>
+                  </button>
+                ) : hasPendingEditorRequest ? (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-amber-800 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-800/70 select-none">
+                    <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse" />
+                    <span>Đã gửi yêu cầu quyền Biên tập (Đang chờ Admin duyệt)</span>
+                  </div>
+                ) : showRequestEditor ? (
+                  <button
+                    type="button"
+                    onClick={handleRequestEditor}
+                    disabled={isSubmittingEditorAction}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 active:scale-98 transition-all shadow-2xs hover:shadow-xs cursor-pointer disabled:opacity-60"
+                    title="Gửi yêu cầu tới Quản trị viên Bảng để được cấp quyền Biên tập viên"
+                  >
+                    {isSubmittingEditorAction ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500 dark:text-slate-400" />
+                    ) : (
+                      <Edit3 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                    )}
+                    <span>Yêu cầu quyền Biên tập viên</span>
+                  </button>
+                ) : null}
+              </div>
+            )}
           </div>
         )}
 
@@ -3276,7 +3470,7 @@ export default function BoardDetailPage({
                     onListDrop={handleListDrop}
                     draggedCardId={draggedCardId}
                     draggedSourceListId={draggedSourceListId}
-                    activeUserIds={activeUserIds}
+                    activeUserIds={showLivePresence ? activeUserIds : undefined}
                   />
                 ))}
 
@@ -3368,12 +3562,13 @@ export default function BoardDetailPage({
         )}
 
         {/* Analytics / Statistics View */}
-        {activeView === 'analytics' && !isPublicNonMember && (
+        {activeView === 'analytics' && showBoardAnalytics && (
           <div className="flex-1 min-h-0 overflow-y-auto relative z-10">
             <BoardAnalyticsView
               boardId={boardId}
               onCardClick={handleOpenCardDetail}
               canEdit={canEditBoard}
+              isGuest={isGuest}
             />
           </div>
         )}
@@ -3440,7 +3635,7 @@ export default function BoardDetailPage({
         onClose={() => setIsSaveAsTemplateOpen(false)}
       />
 
-      {canEditBoard && (
+      {showImportExport && (
         <ExportBoardModal
           isOpen={isExportModalOpen}
           onClose={() => setIsExportModalOpen(false)}
@@ -3450,20 +3645,23 @@ export default function BoardDetailPage({
         />
       )}
 
-      <ImportBoardModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        workspaceId={board?.workspace_id}
-        currentBoardId={boardId}
-        currentBoardTitle={board?.name}
-        onSuccess={(targetId) => {
-          if (targetId && targetId !== boardId) {
-            router.push(`/boards/${targetId}`);
-          } else {
-            void fetchBoard(true);
-          }
-        }}
-      />
+      {showImportExport && (
+        <ImportBoardModal
+          isOpen={isImportModalOpen}
+          onClose={() => setIsImportModalOpen(false)}
+          workspaceId={board?.workspace_id}
+          currentBoardId={boardId}
+          currentBoardTitle={board?.name}
+          canCreateBoard={!isGuest && isWorkspaceMember}
+          onSuccess={(targetId) => {
+            if (targetId && targetId !== boardId) {
+              router.push(`/boards/${targetId}`);
+            } else {
+              void fetchBoard(true);
+            }
+          }}
+        />
+      )}
 
       {/* Confirmation Modal for Visibility Change */}
       {confirmingVisibility && (
@@ -3582,11 +3780,16 @@ export default function BoardDetailPage({
         onMoveRequest={(c) => setMovingCard(c)}
         onCopyRequest={(c) => setCopyingCard(c)}
         onSelectCard={(cId) => setSelectedCardId(cId)}
-        activeUserIds={activeUserIds}
+        activeUserIds={showLivePresence ? activeUserIds : undefined}
         canEdit={canEditBoard}
         canComment={canCommentOnBoard}
         canManageBoard={canManageBoardSettings}
         isGuest={isGuest}
+        canViewActivities={showCardActivity}
+        canUseAi={showAiTools}
+        canRunAutomations={showAutomations}
+        isPublicNonMember={isPublicNonMember}
+        showOnlinePresence={showLivePresence}
       />
 
       {/* 3. Copy List Modal */}
@@ -3635,7 +3838,7 @@ export default function BoardDetailPage({
       />
 
       {/* AI DAILY STANDUP & SUMMARY MODAL */}
-      {canEditBoard && isAiStandupOpen && (
+      {showAiTools && isAiStandupOpen && (
         <div className="fixed inset-0 z-70 overflow-hidden flex items-center justify-center p-4">
           {/* Backdrop */}
           <div
@@ -3811,7 +4014,7 @@ export default function BoardDetailPage({
       )}
 
       {/* 8. Board Activity Slide-Over Drawer */}
-      {isBoardActivityOpen && (
+      {showBoardActivity && isBoardActivityOpen && (
         <div className="fixed inset-0 z-60 overflow-hidden">
           {/* Backdrop */}
           <div
@@ -4032,7 +4235,7 @@ export default function BoardDetailPage({
       )}
 
       {/* Floating AI Copilot Trigger */}
-      {canEditBoard && (
+      {showAiTools && (
         <button
           onClick={() => setIsCopilotOpen(true)}
           className="fixed bottom-6 right-6 z-30 px-3.5 py-2 rounded-md shadow-md transition-all flex items-center gap-2 cursor-pointer group hover:scale-105 active:scale-95"
@@ -4049,7 +4252,7 @@ export default function BoardDetailPage({
       )}
 
       {/* AI Risk Scanner Modal */}
-      {canEditBoard && (
+      {showAiTools && (
         <BoardRiskScannerModal
           isOpen={isRiskScannerOpen}
           onClose={() => setIsRiskScannerOpen(false)}
@@ -4063,7 +4266,7 @@ export default function BoardDetailPage({
       )}
 
       {/* AI Board Copilot Drawer */}
-      {canEditBoard && (
+      {showAiTools && (
         <BoardCopilotDrawer
           isOpen={isCopilotOpen}
           onClose={() => setIsCopilotOpen(false)}
@@ -4090,6 +4293,8 @@ export default function BoardDetailPage({
         totalFilteredCards={totalFilteredCards}
         totalAllCards={totalAllCards}
         allCards={allBoardCards}
+        canEdit={canEditBoard}
+        isPublicNonMember={isPublicNonMember}
       />
 
       {/* Custom Fields Modal */}
@@ -4113,7 +4318,9 @@ export default function BoardDetailPage({
           boardMembers={board?.members || []}
           onAutomationsChanged={() => {
             fetchBoard(true);
-            fetchBoardButtons();
+            if (showAutomations) {
+              fetchBoardButtons();
+            }
           }}
         />
       )}

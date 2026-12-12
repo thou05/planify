@@ -186,6 +186,12 @@ export class BoardsService {
   async findAllInWorkspace(workspaceId: string, userId: string, includeArchived = false) {
     const wsAccess = await this.verifyWorkspaceAccess(workspaceId, userId);
 
+    if (includeArchived && wsAccess.role === 'GUEST') {
+      throw new ForbiddenException(
+        'Khách (Guest) không có quyền xem danh sách Bảng đã lưu trữ',
+      );
+    }
+
     let query = this.supabase
       .from('boards')
       .select(`
@@ -242,6 +248,8 @@ export class BoardsService {
       })
       .map((b: any) => {
         const { background, icon } = extractBoardAppearance(b.background, b.icon);
+        const myBoardMember = (b.members || []).find((m: any) => m.user_id === userId);
+        const canManage = !isGuest && (isWsAdmin || myBoardMember?.role === 'ADMIN');
         return {
           id: b.id,
           workspace_id: b.workspace_id,
@@ -252,6 +260,8 @@ export class BoardsService {
           visibility: b.visibility || 'WORKSPACE',
           background,
           icon,
+          canRestore: canManage,
+          canDelete: canManage,
           _count: {
             lists: b.lists?.length || 0,
             members: b.members?.length || 0,
@@ -368,23 +378,24 @@ export class BoardsService {
     }
 
     const b: any = board;
-    const isWorkspaceOwner = (b.workspace as any)?.owner_id === userId;
+    const wsOwnerId = (b.workspace as any)?.owner_id;
+    const isWorkspaceOwner = wsOwnerId === userId;
     const currentMember = (b.members || []).find((m: any) => m.user_id === userId);
 
-    let isWorkspaceAdmin = isWorkspaceOwner;
-    let wsMember: any = null;
+    const { data: wsMembers } = await this.supabase
+      .from('workspace_members')
+      .select('user_id, role')
+      .eq('workspace_id', board.workspace_id);
 
-    // Short-circuit: Nếu là Workspace Owner, không cần query lại bảng workspace_members
-    if (!isWorkspaceOwner) {
-      const { data } = await this.supabase
-        .from('workspace_members')
-        .select('id, role')
-        .eq('workspace_id', board.workspace_id)
-        .eq('user_id', userId)
-        .maybeSingle();
-      wsMember = data;
-      isWorkspaceAdmin = wsMember?.role === 'ADMIN';
-    }
+    const wsOfficialMemberIds = new Set<string>(
+      (wsMembers || [])
+        .filter((wm: any) => wm.role !== 'GUEST')
+        .map((wm: any) => wm.user_id),
+    );
+    if (wsOwnerId) wsOfficialMemberIds.add(wsOwnerId);
+
+    const wsMember = (wsMembers || []).find((wm: any) => wm.user_id === userId) || null;
+    const isWorkspaceAdmin = isWorkspaceOwner || wsMember?.role === 'ADMIN';
 
     // Cho phép nếu là Workspace Owner, Workspace Admin, Workspace Member, Board Member HOẶC Board ở chế độ PUBLIC
     if (!isWorkspaceOwner && !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST') && !currentMember) {
@@ -422,7 +433,7 @@ export class BoardsService {
     const canEdit = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN' || currentUserBoardRole === 'EDITOR';
     const canManageBoard = isWorkspaceOwner || isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
     const canManageMembers = canManageBoard;
-    const canInviteMembers = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN' || currentUserBoardRole === 'EDITOR';
+    const canInviteMembers = !isGuest && (isWorkspaceAdmin || currentUserBoardRole === 'ADMIN' || currentUserBoardRole === 'EDITOR');
     const canDelete = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
     const canChangeVisibility = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
     const canComment = isBoardMember || (isWorkspaceMember && !isGuest);
@@ -472,14 +483,20 @@ export class BoardsService {
     const { background, icon } = extractBoardAppearance(b.background, b.icon);
     const hasPendingEditorRequest = Boolean(pendingReqRes?.data);
 
-    const isViewerOrPublic = (!canManageMembers && !canInviteMembers) || isPublicNonMember;
-    const isEditorNonAdmin = canInviteMembers && !canManageMembers;
+    const enrichMember = (m: any) => {
+      const memberIsWorkspaceMember = wsOfficialMemberIds.has(m.user_id);
+      return {
+        ...m,
+        isWorkspaceMember: memberIsWorkspaceMember,
+        isGuest: !memberIsWorkspaceMember,
+      };
+    };
 
     let sanitizedWorkspace = b.workspace;
     let sanitizedLists = b.lists;
-    let sanitizedMembers = b.members || [];
+    let sanitizedMembers: any[] = [];
 
-    if (isViewerOrPublic) {
+    if (!canEdit || isPublicNonMember) {
       sanitizedLists = this.stripListsUserEmails(b.lists);
       sanitizedMembers = [];
       if (isPublicNonMember && b.workspace) {
@@ -488,12 +505,16 @@ export class BoardsService {
           name: (b.workspace as any).name,
         };
       }
-    } else if (isEditorNonAdmin && isGuest) {
+    } else if (isGuest && !canManageMembers) {
       sanitizedLists = this.stripListsUserEmails(b.lists);
-      sanitizedMembers = (b.members || []).map((m: any) => ({
-        ...m,
-        user: this.stripUserEmail(m?.user),
-      }));
+      sanitizedMembers = (b.members || []).map((m: any) =>
+        enrichMember({
+          ...m,
+          user: this.stripUserEmail(m?.user),
+        }),
+      );
+    } else {
+      sanitizedMembers = (b.members || []).map(enrichMember);
     }
 
     const result: any = {
@@ -626,7 +647,7 @@ export class BoardsService {
 
   async toggleFavorite(boardId: string, userId: string) {
     const board = await this.findById(boardId, userId);
-    if (!board.canEdit) {
+    if (!board.canEdit || board.isGuest) {
       throw new ForbiddenException('Bạn không có quyền thay đổi trạng thái yêu thích của Bảng này');
     }
 
@@ -901,6 +922,11 @@ export class BoardsService {
 
   async getBoardMembers(boardId: string, userId: string) {
     const board = await this.findById(boardId, userId);
+    if (board.isGuest) {
+      throw new ForbiddenException(
+        'Khách (Guest) không có quyền xem danh sách hoặc mời thành viên vào Bảng',
+      );
+    }
     if (!board.canManageMembers && !board.canInviteMembers) {
       throw new ForbiddenException('Bạn không có quyền xem danh sách thành viên của bảng này');
     }
@@ -919,13 +945,19 @@ export class BoardsService {
 
     if (error) throw new BadRequestException(error.message);
 
-    const list = members || [];
-    if (!board.canManageMembers && board.isGuest) {
-      return list.map((m: any) => ({
+    const wsMemberFlagByUserId = new Map<string, boolean>(
+      (board.members || []).map((bm: any) => [bm.user_id, Boolean(bm.isWorkspaceMember)]),
+    );
+
+    const list = (members || []).map((m: any) => {
+      const memberIsWorkspaceMember = wsMemberFlagByUserId.get(m.user_id) ?? false;
+      return {
         ...m,
-        user: this.stripUserEmail(m?.user),
-      }));
-    }
+        isWorkspaceMember: memberIsWorkspaceMember,
+        isGuest: !memberIsWorkspaceMember,
+        ...(!board.canManageMembers && board.isGuest ? { user: this.stripUserEmail(m?.user) } : {}),
+      };
+    });
 
     return list;
   }
@@ -965,6 +997,11 @@ export class BoardsService {
 
   async addBoardMember(boardId: string, currentUserId: string, dto: AddBoardMemberDto) {
     const board = await this.findById(boardId, currentUserId);
+    if (board.isGuest) {
+      throw new ForbiddenException(
+        'Khách (Guest) không có quyền xem danh sách hoặc mời thành viên vào Bảng',
+      );
+    }
     // Cả Board ADMIN và Board EDITOR đều có quyền mời / thêm thành viên vào Board
     if (!board.canInviteMembers && !board.canManageMembers) {
       throw new ForbiddenException('Bạn không có quyền thêm thành viên vào Board này (chỉ Admin và Editor)');
@@ -975,10 +1012,11 @@ export class BoardsService {
 
     // Kiểm tra xem targetUser có thuộc Workspace không (hoặc là chủ sở hữu workspace)
     const isWsOwner = (board.workspace as any)?.owner_id === dto.userId;
+    let targetIsWorkspaceMember = isWsOwner;
     if (!isWsOwner) {
       const { data: wsMember } = await this.supabase
         .from('workspace_members')
-        .select('id')
+        .select('id, role')
         .eq('workspace_id', board.workspace_id)
         .eq('user_id', dto.userId)
         .maybeSingle();
@@ -986,6 +1024,13 @@ export class BoardsService {
       if (!wsMember) {
         throw new BadRequestException('Người dùng này chưa phải là thành viên của Không gian làm việc. Phải mời vào Workspace trước.');
       }
+      targetIsWorkspaceMember = wsMember.role !== 'GUEST';
+    }
+
+    if (roleToAssign === 'ADMIN' && !targetIsWorkspaceMember) {
+      throw new BadRequestException(
+        'Khách (Guest) không thể làm Quản trị viên Bảng. Vui lòng thêm họ vào Không gian làm việc trước.',
+      );
     }
 
     // Kiểm tra xem đã là member của board chưa
@@ -1043,7 +1088,11 @@ export class BoardsService {
       role: roleToAssign,
     });
 
-    return newMember;
+    return {
+      ...newMember,
+      isWorkspaceMember: targetIsWorkspaceMember,
+      isGuest: !targetIsWorkspaceMember,
+    };
   }
 
   async updateBoardMemberRole(
@@ -1056,6 +1105,31 @@ export class BoardsService {
     // Nghiệp vụ TC05C & Section 8.1: Chỉ Board ADMIN mới có quyền thay đổi Board Role
     if (board.currentUserBoardRole !== 'ADMIN' && !board.isWorkspaceAdmin && !board.isWorkspaceOwner) {
       throw new ForbiddenException('Chỉ Quản trị viên Board (Admin) hoặc Quản trị viên Workspace mới có quyền thay đổi vai trò thành viên');
+    }
+
+    // Nếu gán vai trò ADMIN, bắt buộc targetUserId phải là thành viên chính thức của Workspace
+    if (dto.role === 'ADMIN') {
+      const isTargetWsOwner = (board.workspace as any)?.owner_id === targetUserId;
+      let isTargetOfficialWsMember = isTargetWsOwner;
+
+      if (!isTargetOfficialWsMember && board.workspace_id) {
+        const { data: targetWsMember } = await this.supabase
+          .from('workspace_members')
+          .select('role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', targetUserId)
+          .maybeSingle();
+
+        if (targetWsMember && targetWsMember.role !== 'GUEST') {
+          isTargetOfficialWsMember = true;
+        }
+      }
+
+      if (!isTargetOfficialWsMember) {
+        throw new BadRequestException(
+          'Khách (Guest) không thể làm Quản trị viên Bảng. Vui lòng thêm họ vào Không gian làm việc trước.',
+        );
+      }
     }
 
     // Nếu hạ quyền Admin, kiểm tra xem còn Admin nào khác không
@@ -1281,6 +1355,11 @@ export class BoardsService {
   // --- BOARD INVITATIONS ---
   async inviteMember(boardId: string, currentUserId: string, dto: InviteBoardMemberDto) {
     const board = await this.findById(boardId, currentUserId);
+    if (board.isGuest) {
+      throw new ForbiddenException(
+        'Khách (Guest) không có quyền xem danh sách hoặc mời thành viên vào Bảng',
+      );
+    }
     // Cả Board ADMIN và Board EDITOR đều được quyền mời thành viên vào Board (Section 8.1 & TC05)
     if (!board.canInviteMembers && !board.canManageMembers) {
       throw new ForbiddenException('Bạn không có quyền mời thành viên vào Board');
@@ -1307,6 +1386,34 @@ export class BoardsService {
 
       if (existingMember) {
         throw new ConflictException('Người dùng này đã là thành viên của Bảng');
+      }
+    }
+
+    // Chỉ cho phép mời vai trò ADMIN nếu người được mời đã là thành viên chính thức của Workspace
+    if (role === 'ADMIN') {
+      let isTargetOfficialWsMember = false;
+      if (targetUser) {
+        const isTargetWsOwner = (board.workspace as any)?.owner_id === targetUser.id;
+        if (isTargetWsOwner) {
+          isTargetOfficialWsMember = true;
+        } else if (board.workspace_id) {
+          const { data: targetWsMember } = await this.supabase
+            .from('workspace_members')
+            .select('role')
+            .eq('workspace_id', board.workspace_id)
+            .eq('user_id', targetUser.id)
+            .maybeSingle();
+
+          if (targetWsMember && targetWsMember.role !== 'GUEST') {
+            isTargetOfficialWsMember = true;
+          }
+        }
+      }
+
+      if (!isTargetOfficialWsMember) {
+        throw new BadRequestException(
+          'Chỉ có thể mời người ngoài Không gian làm việc với vai trò Biên tập viên (Editor) hoặc Người xem (Viewer)',
+        );
       }
     }
 
@@ -1768,6 +1875,12 @@ export class BoardsService {
 
   async requestEditor(boardId: string, userId: string, dto?: RequestEditorDto) {
     const board = await this.findById(boardId, userId);
+
+    if (board.isPublicNonMember) {
+      throw new ForbiddenException(
+        'Bạn cần được mời vào Bảng hoặc là thành viên Không gian làm việc để gửi yêu cầu quyền Biên tập viên',
+      );
+    }
 
     if (board.currentUserBoardRole === 'ADMIN' || board.currentUserBoardRole === 'EDITOR') {
       throw new BadRequestException('Bạn đã có quyền Biên tập viên hoặc Quản trị viên trong Bảng này');

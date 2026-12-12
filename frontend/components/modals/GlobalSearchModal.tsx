@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useTransition } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -53,6 +53,7 @@ type FlattenedItem =
 export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModalProps) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultsContainerRef = useRef<HTMLDivElement>(null);
   const [searchError, setSearchError] = useState('');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<GlobalSearchResult>({
@@ -64,29 +65,32 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   // Flattened results for keyboard navigation
-  const flattenedItems: FlattenedItem[] = [
-    ...results.workspaces.map((w) => ({
-      type: 'workspace' as const,
-      id: w.id,
-      title: w.name,
-      subtitle: w.description || 'Không gian làm việc',
-      url: `/workspaces/${w.id}`,
-    })),
-    ...results.boards.map((b) => ({
-      type: 'board' as const,
-      id: b.id,
-      title: b.name,
-      subtitle: b.workspace_name ? `Bảng trong ${b.workspace_name}` : 'Bảng công việc',
-      url: `/boards/${b.id}`,
-    })),
-    ...results.cards.map((c) => ({
-      type: 'card' as const,
-      id: c.id,
-      title: c.title,
-      subtitle: [c.board_name, c.list_name].filter(Boolean).join(' • ') || 'Thẻ công việc',
-      url: `/boards/${c.board_id}?cardId=${c.id}`,
-    })),
-  ];
+  const flattenedItems: FlattenedItem[] = useMemo(
+    () => [
+      ...(results.workspaces || []).map((w) => ({
+        type: 'workspace' as const,
+        id: w.id,
+        title: w.name,
+        subtitle: w.description || 'Không gian làm việc',
+        url: `/workspaces/${w.id}`,
+      })),
+      ...(results.boards || []).map((b) => ({
+        type: 'board' as const,
+        id: b.id,
+        title: b.name,
+        subtitle: b.workspace_name ? `Bảng trong ${b.workspace_name}` : 'Bảng công việc',
+        url: `/boards/${b.id}`,
+      })),
+      ...(results.cards || []).map((c) => ({
+        type: 'card' as const,
+        id: c.id,
+        title: c.title,
+        subtitle: [c.board_name, c.list_name].filter(Boolean).join(' • ') || 'Thẻ công việc',
+        url: `/boards/${c.board_id}?cardId=${c.id}`,
+      })),
+    ],
+    [results]
+  );
 
   // Auto focus input when modal opens
   useEffect(() => {
@@ -98,7 +102,9 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
       setSelectedIndex(0);
     } else {
       setQuery('');
+      setSearchError('');
       setResults({ workspaces: [], boards: [], cards: [] });
+      setSelectedIndex(0);
     }
   }, [isOpen]);
 
@@ -107,6 +113,7 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
     if (!query.trim()) {
       setSearchError('');
       setResults({ workspaces: [], boards: [], cards: [] });
+      setSelectedIndex(0);
       setIsLoading(false);
       return;
     }
@@ -120,11 +127,19 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
           `/search?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal }
         );
         if (!controller.signal.aborted && res.success && res.data) {
-          setResults(res.data);
+          setResults({
+            workspaces: Array.isArray(res.data.workspaces) ? res.data.workspaces : [],
+            boards: Array.isArray(res.data.boards) ? res.data.boards : [],
+            cards: Array.isArray(res.data.cards) ? res.data.cards : [],
+          });
           setSelectedIndex(0);
         }
       } catch (err) {
-        if (!controller.signal.aborted) { setResults({ workspaces: [], boards: [], cards: [] }); setSearchError('Không thể tìm kiếm. Hãy thử lại.'); }
+        if (!controller.signal.aborted) {
+          setResults({ workspaces: [], boards: [], cards: [] });
+          setSelectedIndex(0);
+          setSearchError('Không thể tìm kiếm. Hãy thử lại.');
+        }
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
@@ -132,6 +147,32 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
 
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query]);
+
+  // Keep selectedIndex within bounds when results change (e.g. empty workspaces for Guest)
+  useEffect(() => {
+    if (flattenedItems.length === 0) {
+      if (selectedIndex !== 0) setSelectedIndex(0);
+    } else if (selectedIndex >= flattenedItems.length) {
+      setSelectedIndex(0);
+    }
+  }, [flattenedItems.length, selectedIndex]);
+
+  // Keep the currently selected search item scrolled into view on keyboard navigation
+  useEffect(() => {
+    if (!isOpen || flattenedItems.length === 0) return;
+    const activeEl = resultsContainerRef.current?.querySelector<HTMLElement>(
+      `[data-search-index="${selectedIndex}"]`
+    );
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, selectedIndex, flattenedItems.length]);
+
+  const handleSelect = useCallback(
+    (url: string) => {
+      onClose();
+      router.push(url);
+    },
+    [onClose, router]
+  );
 
   // Keyboard navigation (ArrowUp, ArrowDown, Enter, Escape)
   useEffect(() => {
@@ -153,32 +194,29 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
         }
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (flattenedItems.length > 0 && flattenedItems[selectedIndex]) {
-          handleSelect(flattenedItems[selectedIndex].url);
+        const activeItem = flattenedItems[selectedIndex];
+        if (activeItem) {
+          handleSelect(activeItem.url);
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, flattenedItems, selectedIndex, onClose]);
-
-  const handleSelect = (url: string) => {
-    onClose();
-    router.push(url);
-  };
+  }, [isOpen, flattenedItems, selectedIndex, onClose, handleSelect]);
 
   if (!isOpen) return null;
 
   const totalResults =
     results.workspaces.length + results.boards.length + results.cards.length;
+  const boardsOffset = results.workspaces.length;
+  const cardsOffset = results.workspaces.length + results.boards.length;
 
   return (
     <div
       className="fixed inset-0 z-70 flex items-start justify-center pt-16 sm:pt-24 p-4 bg-slate-900/40 backdrop-blur-xs animate-fade-in"
       onClick={onClose}
     >
-      {searchError && <p role="alert" className="bg-white p-3 text-red-700">{searchError}</p>}
       <div
         className="w-full max-w-2xl bg-white border border-slate-300 rounded-lg shadow-xl overflow-hidden flex flex-col max-h-[80vh] animate-scale-up"
         onClick={(e) => e.stopPropagation()}
@@ -212,7 +250,12 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
         </div>
 
         {/* Results / Empty / Initial States */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        <div ref={resultsContainerRef} className="flex-1 overflow-y-auto p-3 space-y-4">
+          {searchError && (
+            <p role="alert" className="px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
+              {searchError}
+            </p>
+          )}
           {/* Initial State when query is empty */}
           {!query.trim() && (
             <div className="py-6 px-4 text-center">
@@ -262,14 +305,13 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
                 <span>Không gian làm việc ({results.workspaces.length})</span>
               </div>
               <div className="mt-1 space-y-1">
-                {results.workspaces.map((workspace) => {
-                  const itemIndex = flattenedItems.findIndex(
-                    (it) => it.type === 'workspace' && it.id === workspace.id
-                  );
+                {results.workspaces.map((workspace, idx) => {
+                  const itemIndex = idx;
                   const isSelected = itemIndex === selectedIndex;
                   return (
                     <div
                       key={workspace.id}
+                      data-search-index={itemIndex}
                       onClick={() => handleSelect(`/workspaces/${workspace.id}`)}
                       onMouseEnter={() => setSelectedIndex(itemIndex)}
                       className={`group flex items-center justify-between p-2.5 rounded-md cursor-pointer transition-all ${
@@ -329,14 +371,13 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
                 <span>Bảng công việc ({results.boards.length})</span>
               </div>
               <div className="mt-1 space-y-1">
-                {results.boards.map((board) => {
-                  const itemIndex = flattenedItems.findIndex(
-                    (it) => it.type === 'board' && it.id === board.id
-                  );
+                {results.boards.map((board, idx) => {
+                  const itemIndex = boardsOffset + idx;
                   const isSelected = itemIndex === selectedIndex;
                   return (
                     <div
                       key={board.id}
+                      data-search-index={itemIndex}
                       onClick={() => handleSelect(`/boards/${board.id}`)}
                       onMouseEnter={() => setSelectedIndex(itemIndex)}
                       className={`group flex items-center justify-between p-2.5 rounded-md cursor-pointer transition-all ${
@@ -409,14 +450,13 @@ export default function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModal
                 <span>Thẻ công việc ({results.cards.length})</span>
               </div>
               <div className="mt-1 space-y-1">
-                {results.cards.map((card) => {
-                  const itemIndex = flattenedItems.findIndex(
-                    (it) => it.type === 'card' && it.id === card.id
-                  );
+                {results.cards.map((card, idx) => {
+                  const itemIndex = cardsOffset + idx;
                   const isSelected = itemIndex === selectedIndex;
                   return (
                     <div
                       key={card.id}
+                      data-search-index={itemIndex}
                       onClick={() =>
                         handleSelect(`/boards/${card.board_id}?cardId=${card.id}`)
                       }

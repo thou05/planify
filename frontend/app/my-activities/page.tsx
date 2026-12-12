@@ -213,10 +213,24 @@ export default function MyActivitiesPage() {
       const boardId = act.target_meta?.board_id;
       if (boardId) {
         router.push(`/boards/${boardId}?cardId=${cardId}`);
+      } else {
+        void alertDialog({
+          title: 'Không thể mở mục này',
+          message: 'Bạn không còn quyền truy cập hoặc mục này đã bị xóa',
+          variant: 'info',
+        });
       }
     } else if (act.target_type.startsWith('board:')) {
       const boardId = act.target_meta?.board_id || act.target_type.replace('board:', '');
-      router.push(`/boards/${boardId}`);
+      if (boardId) {
+        router.push(`/boards/${boardId}`);
+      } else {
+        void alertDialog({
+          title: 'Không thể mở mục này',
+          message: 'Bạn không còn quyền truy cập hoặc mục này đã bị xóa',
+          variant: 'info',
+        });
+      }
     } else if (act.workspace_id) {
       if (act.action.includes('thành viên') || act.action.includes('vai trò')) {
         router.push(`/workspaces/${act.workspace_id}?tab=members`);
@@ -225,6 +239,12 @@ export default function MyActivitiesPage() {
       } else {
         router.push(`/workspaces/${act.workspace_id}`);
       }
+    } else {
+      void alertDialog({
+        title: 'Không thể mở mục này',
+        message: 'Bạn không còn quyền truy cập hoặc mục này đã bị xóa',
+        variant: 'info',
+      });
     }
   };
 

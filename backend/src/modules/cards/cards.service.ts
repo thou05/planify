@@ -354,9 +354,9 @@ export class CardsService {
     }
 
     const boardId = (card.list as any)?.board_id;
-    if (boardId) {
-      await this.verifyBoardAccess(boardId, userId, true);
-    }
+    const access = boardId
+      ? await this.verifyBoardAccess(boardId, userId, true)
+      : null;
 
     const updateData: Record<string, any> = {};
     if (dto.title !== undefined) updateData.title = dto.title ? dto.title.trim() : dto.title;
@@ -489,10 +489,15 @@ export class CardsService {
       }
     }
 
+    const sanitizedUpdated =
+      access && access.isGuest && !access.canManageBoard
+        ? this.stripCardUserEmails(updated)
+        : updated;
+
     if (boardId) {
       this.supabase.emitBoardEvent(boardId, 'CARD_UPDATED', {
         cardId,
-        updated,
+        updated: sanitizedUpdated,
         senderId: userId,
       });
 
@@ -529,7 +534,7 @@ export class CardsService {
       }
     }
 
-    return updated;
+    return sanitizedUpdated;
   }
 
   async delete(cardId: string, userId: string) {

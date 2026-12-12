@@ -12,6 +12,7 @@ export interface BoardPermissionContext {
   workspaceRole?: WorkspaceRole | null;
   isWorkspaceOwner?: boolean;
   isWorkspaceAdmin?: boolean;
+  isWorkspaceMember?: boolean;
   isBoardMember?: boolean;
   isGuest?: boolean;
   isPublicNonMember?: boolean;
@@ -21,6 +22,7 @@ export interface BoardPermissionContext {
   canInviteMembers?: boolean;
   canDelete?: boolean;
   canChangeVisibility?: boolean;
+  canComment?: boolean;
   canClaimEditor?: boolean;
   isArchived?: boolean;
   editor_join_mode?: EditorJoinMode;
@@ -70,6 +72,7 @@ export function canEditBoardContent(ctx?: BoardPermissionContext | null): boolea
 
 export function canInviteBoardMember(ctx?: BoardPermissionContext | null): boolean {
   if (!ctx) return false;
+  if (ctx.isGuest === true) return false;
   if (ctx.canInviteMembers !== undefined) return ctx.canInviteMembers;
   return (
     ctx.isWorkspaceOwner === true ||
@@ -98,8 +101,49 @@ export function canAssignCard(ctx?: BoardPermissionContext | null): boolean {
 export function canComment(ctx?: BoardPermissionContext | null): boolean {
   if (!ctx) return false;
   if (ctx.isArchived) return false;
+  if (ctx.canComment !== undefined) return Boolean(ctx.canComment);
   if (ctx.isPublicNonMember === true) return false;
   return true;
+}
+
+export function canViewBoardActivity(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isGuest && !ctx.isPublicNonMember;
+}
+
+export function canViewCardActivity(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isGuest && !ctx.isPublicNonMember;
+}
+
+export function canViewBoardAnalytics(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isGuest && !ctx.isPublicNonMember;
+}
+
+export function canUseAiTools(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isArchived && !ctx.isGuest && canEditBoardContent(ctx);
+}
+
+export function canImportExportBoard(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isArchived && !ctx.isGuest && canEditBoardContent(ctx);
+}
+
+export function canRunBoardAutomations(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isArchived && !ctx.isGuest && canEditBoardContent(ctx);
+}
+
+export function canToggleBoardFavorite(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isArchived && !ctx.isGuest && canEditBoardContent(ctx);
+}
+
+export function canViewLivePresence(ctx?: BoardPermissionContext | null): boolean {
+  if (!ctx) return false;
+  return !ctx.isPublicNonMember && (!ctx.isGuest || canEditBoardContent(ctx));
 }
 
 export function canClaimEditor(context: {
@@ -119,6 +163,8 @@ export function canClaimEditor(context: {
 export function canRequestEditor(context: {
   boardRole?: string;
   hasPendingEditorRequest?: boolean;
+  isPublicNonMember?: boolean;
 }): boolean {
+  if (context.isPublicNonMember === true) return false;
   return context.boardRole === 'VIEWER' && !context.hasPendingEditorRequest;
 }

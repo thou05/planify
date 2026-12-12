@@ -112,40 +112,43 @@ export default function ShareBoardModal({
   );
 
   const isGuest = Boolean(
-    board?.isGuest ||
-      (board && !board?.isWorkspaceOwner && !isWsAdminUser && !board?.isWorkspaceMember && board?.currentUserBoardRole !== 'ADMIN')
+    board?.isGuest ??
+      (board && !board?.isWorkspaceOwner && !isWsAdminUser && !board?.isWorkspaceMember)
   );
 
   const permCtx: BoardPermissionContext = {
     boardRole: board?.currentUserBoardRole || null,
     isWorkspaceOwner: Boolean(board?.isWorkspaceOwner),
     isWorkspaceAdmin: isWsAdminUser,
+    isWorkspaceMember: Boolean(board?.isWorkspaceMember),
     isGuest,
     canEdit: board?.canEdit,
     canManageBoard: board?.canManageBoard,
     canManageMembers: board?.canManageMembers,
-    canInviteMembers: board?.canInviteMembers,
+    canInviteMembers: isGuest ? false : board?.canInviteMembers,
     canDelete: board?.canDelete,
     canChangeVisibility: board?.canChangeVisibility,
   };
 
   const canChangeVisibility = Boolean(
-    board?.canChangeVisibility ||
-      isWsAdminUser ||
-      board?.isWorkspaceOwner ||
-      canManageBoard(permCtx) ||
-      canManageBoardMembers(permCtx)
+    !isGuest &&
+      (board?.canChangeVisibility ||
+        isWsAdminUser ||
+        board?.isWorkspaceOwner ||
+        canManageBoard(permCtx) ||
+        canManageBoardMembers(permCtx))
   );
 
-  const canManageMembers = isWsAdminUser || canManageBoardMembers(permCtx);
+  const canManageMembers = !isGuest && (isWsAdminUser || canManageBoardMembers(permCtx));
 
-  const canInviteMembers = isWsAdminUser || canInviteBoardMember(permCtx);
+  const canInviteMembers = !isGuest && (isWsAdminUser || canInviteBoardMember(permCtx));
 
   const canManageEditorJoinMode = Boolean(
-    isWsAdminUser ||
-      board?.currentUserBoardRole === 'ADMIN' ||
-      board?.isWorkspaceOwner ||
-      canManageBoard(permCtx)
+    !isGuest &&
+      (isWsAdminUser ||
+        board?.currentUserBoardRole === 'ADMIN' ||
+        board?.isWorkspaceOwner ||
+        canManageBoard(permCtx))
   );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
@@ -452,11 +455,17 @@ export default function ShareBoardModal({
     setLatestInviteLink(null);
 
     try {
+      const normalizedEmail = inviteEmail.trim().toLowerCase();
+      const effectiveRole = canManageMembers
+        ? workspaceMembers.length > 0 && !isInviteEmailWsMember && inviteRole === 'ADMIN'
+          ? 'EDITOR'
+          : inviteRole
+        : 'EDITOR';
       const res = await apiClient<any>(`/boards/${board.id}/invites`, {
         method: 'POST',
         data: {
-          email: inviteEmail.trim().toLowerCase(),
-          role: inviteRole,
+          email: normalizedEmail,
+          role: effectiveRole,
         },
       });
 
@@ -641,8 +650,21 @@ export default function ShareBoardModal({
     members.map((m: any) => m.user_id || m.user?.id).filter(Boolean)
   );
   const availableWsMembers = workspaceMembers.filter(
-    (m: any) => !existingBoardUserIds.has(m.user_id || m.user?.id)
+    (m: any) => !existingBoardUserIds.has(m.user_id || m.user?.id) && m.role !== 'GUEST'
   );
+
+  const normalizedInviteEmail = inviteEmail.trim().toLowerCase();
+  const isInviteEmailWsMember = Boolean(
+    normalizedInviteEmail &&
+      workspaceMembers.some(
+        (wm: any) =>
+          wm.role !== 'GUEST' &&
+          (wm.user?.email || wm.email || '').toLowerCase() === normalizedInviteEmail
+      )
+  );
+  const allowInviteAsAdmin =
+    canManageMembers &&
+    (workspaceMembers.length === 0 || !normalizedInviteEmail.includes('@') || isInviteEmailWsMember);
 
   return (
     <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-slate-900/40 dark:bg-black/65 backdrop-blur-xs animate-fade-in">
@@ -1007,6 +1029,17 @@ export default function ShareBoardModal({
                     const isSelf = memberUserId === currentUserId;
                     const canEditRole = canManageMembers && !isSelf;
                     const isRemovingThis = removingUserIds.has(memberUserId);
+                    const isMemberGuest = m.isGuest === true;
+                    const memberRoleOptions = isMemberGuest
+                      ? [
+                          { value: 'EDITOR', label: 'Biên tập' },
+                          { value: 'VIEWER', label: 'Chỉ xem' },
+                        ]
+                      : [
+                          { value: 'ADMIN', label: 'Quản trị viên' },
+                          { value: 'EDITOR', label: 'Biên tập' },
+                          { value: 'VIEWER', label: 'Chỉ xem' },
+                        ];
 
                     return (
                       <div key={m.id || memberUserId} className="py-2.5 flex items-center justify-between gap-3">
@@ -1050,11 +1083,7 @@ export default function ShareBoardModal({
                               <CustomSelect
                                 value={m.role === 'MEMBER' ? 'EDITOR' : m.role}
                                 onChange={(val) => handleUpdateRole(memberUserId, val as any)}
-                                options={[
-                                  { value: 'ADMIN', label: 'Quản trị viên' },
-                                  { value: 'EDITOR', label: 'Biên tập' },
-                                  { value: 'VIEWER', label: 'Chỉ xem' },
-                                ]}
+                                options={memberRoleOptions}
                                 size="sm"
                               />
                             </div>
@@ -1106,7 +1135,23 @@ export default function ShareBoardModal({
                     type="email"
                     required
                     value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
+                    onChange={(e) => {
+                      const nextEmail = e.target.value;
+                      setInviteEmail(nextEmail);
+                      const nextNorm = nextEmail.trim().toLowerCase();
+                      if (
+                        workspaceMembers.length > 0 &&
+                        nextNorm.includes('@') &&
+                        inviteRole === 'ADMIN' &&
+                        !workspaceMembers.some(
+                          (wm: any) =>
+                            wm.role !== 'GUEST' &&
+                            (wm.user?.email || wm.email || '').toLowerCase() === nextNorm
+                        )
+                      ) {
+                        setInviteRole('EDITOR');
+                      }
+                    }}
                     placeholder="Nhập email đồng nghiệp..."
                     className="w-full sm:flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md placeholder:text-slate-400 dark:placeholder:text-slate-500 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40"
                   />
@@ -1114,13 +1159,20 @@ export default function ShareBoardModal({
                   {canManageMembers ? (
                     <div className="w-full sm:w-40 shrink-0">
                       <CustomSelect
-                        value={inviteRole}
+                        value={allowInviteAsAdmin ? inviteRole : inviteRole === 'ADMIN' ? 'EDITOR' : inviteRole}
                         onChange={(val) => setInviteRole(val as any)}
-                        options={[
-                          { value: 'EDITOR', label: 'Biên tập viên' },
-                          { value: 'VIEWER', label: 'Chỉ xem' },
-                          { value: 'ADMIN', label: 'Quản trị viên' },
-                        ]}
+                        options={
+                          allowInviteAsAdmin
+                            ? [
+                                { value: 'EDITOR', label: 'Biên tập viên' },
+                                { value: 'VIEWER', label: 'Chỉ xem' },
+                                { value: 'ADMIN', label: 'Quản trị viên' },
+                              ]
+                            : [
+                                { value: 'EDITOR', label: 'Biên tập viên' },
+                                { value: 'VIEWER', label: 'Chỉ xem' },
+                              ]
+                        }
                         size="sm"
                       />
                     </div>
@@ -1143,6 +1195,13 @@ export default function ShareBoardModal({
                     <span>Tạo lời mời</span>
                   </button>
                 </div>
+                {canManageMembers && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Lưu ý: Người ngoài Không gian làm việc (Khách) chỉ có thể được mời với vai trò{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-300">Biên tập viên</strong> hoặc{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-300">Chỉ xem</strong>.
+                  </p>
+                )}
               </form>
 
               {/* Display Generated Invite Link */}

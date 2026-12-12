@@ -164,7 +164,7 @@ export class AutomationsService {
 
     const isWorkspaceOwner = (board.workspace as any)?.owner_id === userId;
     if (isWorkspaceOwner) {
-      return { board, workspaceId: board.workspace_id };
+      return { board, workspaceId: board.workspace_id, isAdmin: true };
     }
 
     const { data: wsMember } = board.workspace_id
@@ -179,7 +179,13 @@ export class AutomationsService {
     const isWorkspaceAdmin =
       wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
     if (isWorkspaceAdmin) {
-      return { board, workspaceId: board.workspace_id };
+      return { board, workspaceId: board.workspace_id, isAdmin: true };
+    }
+
+    const isGuest =
+      !isWorkspaceOwner && !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST');
+    if (isGuest) {
+      throw new ForbiddenException('Khách (Guest) không có quyền truy cập tự động hóa của Bảng');
     }
 
     const { data: boardMember } = await this.supabase
@@ -202,13 +208,10 @@ export class AutomationsService {
           'Bạn chỉ có quyền xem (Viewer), không thể truy cập hoặc thay đổi quy tắc tự động',
         );
       }
-      return { board, workspaceId: board.workspace_id };
+      return { board, workspaceId: board.workspace_id, isAdmin: isBoardAdmin };
     }
 
     if (wsMember) {
-      if (wsMember.role === 'GUEST') {
-        throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
-      }
       if (board.visibility === 'PRIVATE') {
         throw new ForbiddenException('Bảng này ở chế độ Riêng tư, bạn không có quyền truy cập');
       }
@@ -222,11 +225,7 @@ export class AutomationsService {
           'Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để truy cập quy tắc tự động',
         );
       }
-      return { board, workspaceId: board.workspace_id };
-    }
-
-    if (board.visibility === 'PUBLIC' && !requireEdit && !requireAdmin) {
-      return { board, workspaceId: board.workspace_id };
+      return { board, workspaceId: board.workspace_id, isAdmin: false };
     }
 
     throw new ForbiddenException('Bạn không có quyền truy cập bảng này');
@@ -237,9 +236,17 @@ export class AutomationsService {
   // ============================================================================
 
   async findAllByBoard(boardId: string, userId: string, type?: string): Promise<AutomationRuleItem[]> {
-    await this.verifyBoardAccess(boardId, userId, true);
+    const { isAdmin } = await this.verifyBoardAccess(boardId, userId, true);
     const all = this.loadAllAutomations();
     let boardAutomations = all.filter((a) => a.board_id === boardId);
+
+    if (!isAdmin) {
+      boardAutomations = boardAutomations.filter(
+        (a) =>
+          a.is_enabled === true &&
+          (a.type === 'BOARD_BUTTON' || a.type === 'CARD_BUTTON'),
+      );
+    }
 
     if (type) {
       boardAutomations = boardAutomations.filter((a) => a.type === type);
@@ -256,7 +263,15 @@ export class AutomationsService {
     if (!item) {
       throw new NotFoundException('Không tìm thấy quy tắc tự động');
     }
-    await this.verifyBoardAccess(item.board_id, userId, true);
+    const { isAdmin } = await this.verifyBoardAccess(item.board_id, userId, true);
+    if (
+      !isAdmin &&
+      (!item.is_enabled || (item.type !== 'BOARD_BUTTON' && item.type !== 'CARD_BUTTON'))
+    ) {
+      throw new ForbiddenException(
+        'Bạn không có quyền xem hoặc chạy quy tắc tự động hóa này',
+      );
+    }
     return item;
   }
 
@@ -464,7 +479,7 @@ export class AutomationsService {
   // ============================================================================
 
   async getExecutionLogs(boardId: string, userId: string, limit = 50): Promise<AutomationExecutionLog[]> {
-    await this.verifyBoardAccess(boardId, userId, true);
+    await this.verifyBoardAccess(boardId, userId, true, true);
     const logs = this.loadAllLogs();
     return logs
       .filter((l) => l.board_id === boardId)
@@ -489,8 +504,22 @@ export class AutomationsService {
     userId: string,
     cardId?: string,
   ): Promise<{ success: boolean; log: AutomationExecutionLog }> {
-    const automation = await this.findById(automationId, userId);
-    await this.verifyBoardAccess(automation.board_id, userId, true);
+    const all = this.loadAllAutomations();
+    const automation = all.find((a) => a.id === automationId);
+    if (!automation) {
+      throw new NotFoundException('Không tìm thấy quy tắc tự động');
+    }
+    const { isAdmin } = await this.verifyBoardAccess(automation.board_id, userId, true);
+
+    if (
+      !isAdmin &&
+      (!automation.is_enabled ||
+        (automation.type !== 'BOARD_BUTTON' && automation.type !== 'CARD_BUTTON'))
+    ) {
+      throw new ForbiddenException(
+        'Bạn chỉ có quyền chạy các nút tự động hóa (Board/Card Button) đang được bật',
+      );
+    }
 
     return this.runActions(automation, userId, cardId, 'MANUAL_TRIGGER');
   }
