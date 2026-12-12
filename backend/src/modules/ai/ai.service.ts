@@ -159,6 +159,20 @@ export class AiService {
       return board;
     }
 
+    // Kiểm tra workspace_members trước để công nhận Workspace OWNER / ADMIN
+    const { data: wsMember } = board.workspace_id
+      ? await this.supabase
+          .from('workspace_members')
+          .select('id, role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    if (wsMember && (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN')) {
+      return board;
+    }
+
     // 1. Kiểm tra trực tiếp trong board_members
     const { data: boardMember } = await this.supabase
       .from('board_members')
@@ -179,31 +193,19 @@ export class AiService {
     }
 
     // 2. Kiểm tra trong workspace_members (nếu bảng thuộc workspace)
-    if (board.workspace_id) {
-      const { data: wsMember } = await this.supabase
-        .from('workspace_members')
-        .select('id, role')
-        .eq('workspace_id', board.workspace_id)
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (wsMember) {
-        if (wsMember.role === 'OWNER' || wsMember.role === 'ADMIN') {
-          return board;
-        }
-        if (wsMember.role === 'GUEST') {
-          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
-        }
-        if (board.visibility === 'PRIVATE') {
-          throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
-        }
-        if (requireEdit) {
-          throw new ForbiddenException(
-            'Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để chỉnh sửa',
-          );
-        }
-        return board;
+    if (wsMember) {
+      if (wsMember.role === 'GUEST') {
+        throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
       }
+      if (board.visibility === 'PRIVATE') {
+        throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+      }
+      if (requireEdit) {
+        throw new ForbiddenException(
+          'Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để chỉnh sửa',
+        );
+      }
+      return board;
     }
 
     if (board.visibility === 'PUBLIC' && !requireEdit) {
@@ -217,7 +219,7 @@ export class AiService {
   // 1. AI TASK BREAKDOWN (PHÂN RÃ CÔNG VIỆC)
   // ==========================================
   async breakdownTask(cardId: string, userId: string, dto?: BreakdownTaskDto) {
-    const { card } = await this.verifyCardAccess(cardId, userId);
+    const { card } = await this.verifyCardAccess(cardId, userId, true);
     const client = this.getClient();
 
     const currentChecklists = (card.checklists || [])
@@ -397,7 +399,7 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
   // 3. AI DAILY STANDUP & BOARD SUMMARY
   // ==========================================
   async generateDailyStandup(boardId: string, userId: string) {
-    const board = await this.verifyBoardAccess(boardId, userId);
+    const board = await this.verifyBoardAccess(boardId, userId, true);
     const client = this.getClient();
 
     // 1. Lấy dữ liệu lists và cards trên bảng
@@ -528,7 +530,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
   // 4. AI BOTTLENECK & RISK SCANNER
   // ==========================================
   async scanBoardRisks(boardId: string, userId: string) {
-    const board = await this.verifyBoardAccess(boardId, userId);
+    const board = await this.verifyBoardAccess(boardId, userId, true);
     const client = this.getClient();
 
     const { data: lists, error } = await this.supabase
@@ -804,7 +806,7 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
   // 5. AI BOARD COPILOT (CHATBOT THÔNG MINH)
   // ==========================================
   async chatWithBoardCopilot(boardId: string, userId: string, dto: BoardChatDto) {
-    const board = await this.verifyBoardAccess(boardId, userId);
+    const board = await this.verifyBoardAccess(boardId, userId, true);
     const client = this.getClient();
 
     const { data: lists } = await this.supabase

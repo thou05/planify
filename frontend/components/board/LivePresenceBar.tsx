@@ -7,7 +7,6 @@ export interface PresenceUser {
   id: string;
   name: string;
   avatar?: string | null;
-  email?: string | null;
   isGuest?: boolean;
   color?: string;
   online_at?: string;
@@ -154,7 +153,6 @@ export default function LivePresenceBar({
                     <span>•</span>
                     <span className="text-emerald-400 font-medium">Đang xem</span>
                   </div>
-                  {u.email && <div className="text-[9px] text-slate-400 mt-0.5">{u.email}</div>}
                 </div>
                 {/* Mũi tên tooltip */}
                 <div className="w-0 h-0 border-x-4 border-x-transparent border-b-4 border-b-slate-900/95 -mt-0.5 order-first"></div>
@@ -214,7 +212,7 @@ export default function LivePresenceBar({
                         {isMe && <span className="text-[10px] text-emerald-600 font-bold shrink-0">(Bạn)</span>}
                       </div>
                       <div className="text-[11px] text-slate-500 truncate">
-                        {u.email || (u.isGuest ? 'Khách ngoài Workspace' : 'Thành viên Bảng')}
+                        {u.isGuest ? 'Khách ngoài Workspace' : 'Thành viên Bảng'}
                       </div>
                     </div>
                   </div>

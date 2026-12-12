@@ -83,7 +83,10 @@ export class CardRelationsService {
         return board;
       }
       if (wsMember.role === 'GUEST') {
-        throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        if (requireEdit || board.visibility !== 'PUBLIC') {
+          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        }
+        return board;
       }
       if (board.visibility === 'PRIVATE') {
         throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
@@ -161,8 +164,7 @@ export class CardRelationsService {
             user:users (
               id,
               name,
-              avatar,
-              email
+              avatar
             )
           ),
           card_labels (
@@ -340,8 +342,7 @@ export class CardRelationsService {
             user:users (
               id,
               name,
-              avatar,
-              email
+              avatar
             )
           ),
           card_labels (

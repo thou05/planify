@@ -196,6 +196,9 @@ interface CardDetailModalProps {
   onSelectCard?: (cardId: string) => void;
   activeUserIds?: Set<string>;
   canEdit?: boolean;
+  canComment?: boolean;
+  canManageBoard?: boolean;
+  isGuest?: boolean;
 }
 
 const LABEL_COLOR_PALETTE = [
@@ -345,6 +348,9 @@ function CardDetailSession({
   onSelectCard,
   activeUserIds,
   canEdit = true,
+  canComment: canCommentProp,
+  canManageBoard = false,
+  isGuest = false,
 }: CardDetailModalProps) {
   const [activeCardId, setActiveCardId] = useState<string | null>(cardId);
 
@@ -361,7 +367,8 @@ function CardDetailSession({
   const [loadError, setLoadError] = useState('');
   const [card, setCard] = useState<any>(null);
   const isArchived = Boolean(card?.list?.board?.is_archived);
-  const allowComment = !isArchived && canComment({ isArchived });
+  const defaultAllowComment = !isArchived && canComment({ isArchived });
+  const allowComment = !isArchived && (canCommentProp ?? defaultAllowComment);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -1177,14 +1184,16 @@ function CardDetailSession({
         const effectiveBoardId = c.list?.board_id || boardId;
         if (effectiveBoardId && lastLoadedBoardIdRef.current !== effectiveBoardId) {
           lastLoadedBoardIdRef.current = effectiveBoardId;
-          fetchBoardMembers(effectiveBoardId);
+          if (canEdit) {
+            fetchBoardMembers(effectiveBoardId);
+            fetchCardButtons(effectiveBoardId);
+          }
           fetchBoardLabels(effectiveBoardId);
           fetchBoardCustomFields(effectiveBoardId);
-          fetchCardButtons(effectiveBoardId);
         }
 
         const effectiveWsId = externalWorkspaceId || c.list?.board?.workspace_id;
-        if (effectiveWsId && lastLoadedWsIdRef.current !== effectiveWsId) {
+        if (canEdit && !isGuest && effectiveWsId && lastLoadedWsIdRef.current !== effectiveWsId) {
           lastLoadedWsIdRef.current = effectiveWsId;
           fetchWorkspaceMembers(effectiveWsId);
         }
@@ -3005,31 +3014,33 @@ function CardDetailSession({
                   <span>Liên kết {relations.length > 0 && `(${relations.length})`}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (boardCustomFields.length === 0) {
-                      setIsCustomFieldsModalOpen(true);
-                    } else {
-                      customFieldsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                      setHighlightedSection('custom_fields');
-                      setTimeout(() => setHighlightedSection((curr) => curr === 'custom_fields' ? null : curr), 2500);
-                    }
-                  }}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    Object.keys(cardCustomFieldValues).length > 0
-                      ? 'text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300'
-                      : 'text-slate-900 bg-slate-100 hover:bg-slate-200'
-                  }`}
-                  title="Quản lý và thiết lập các trường tùy chỉnh cho thẻ"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
-                  <span>
-                    Trường tùy chỉnh{' '}
-                    {Object.keys(cardCustomFieldValues).length > 0 &&
-                      `(${Object.keys(cardCustomFieldValues).length})`}
-                  </span>
-                </button>
+                {(boardCustomFields.length > 0 || canManageBoard) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (boardCustomFields.length === 0) {
+                        if (canManageBoard) setIsCustomFieldsModalOpen(true);
+                      } else {
+                        customFieldsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        setHighlightedSection('custom_fields');
+                        setTimeout(() => setHighlightedSection((curr) => curr === 'custom_fields' ? null : curr), 2500);
+                      }
+                    }}
+                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      Object.keys(cardCustomFieldValues).length > 0
+                        ? 'text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300'
+                        : 'text-slate-900 bg-slate-100 hover:bg-slate-200'
+                    }`}
+                    title="Quản lý và thiết lập các trường tùy chỉnh cho thẻ"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                    <span>
+                      Trường tùy chỉnh{' '}
+                      {Object.keys(cardCustomFieldValues).length > 0 &&
+                        `(${Object.keys(cardCustomFieldValues).length})`}
+                    </span>
+                  </button>
+                )}
 
                 {/* Nút tự động hóa (Automation Card Buttons) */}
                 {cardButtons.map((btn) => (
@@ -3172,7 +3183,7 @@ function CardDetailSession({
                               className={`group flex items-center gap-1.5 pl-1 pr-2.5 py-1 bg-slate-100 rounded-full border border-slate-200/80 transition-all shadow-2xs ${
                                 canEdit ? 'hover:bg-slate-200 cursor-pointer' : 'cursor-default'
                               }`}
-                              title={`${uName} (${member?.role || 'MEMBER'})${isOnline ? ' - 🟢 Đang hoạt động trên bảng' : ''}${canEdit ? ' - Bấm để thay đổi' : ''}`}
+                              title={`${uName}${canEdit ? ` (${member?.role || 'MEMBER'})` : ''}${isOnline ? ' - 🟢 Đang hoạt động trên bảng' : ''}${canEdit ? ' - Bấm để thay đổi' : ''}`}
                             >
                               <div className="relative shrink-0">
                                 {uAvatar ? (
@@ -3383,7 +3394,7 @@ function CardDetailSession({
                       </span>
                     </div>
 
-                    {canEdit && (
+                    {canManageBoard && (
                       <button
                         type="button"
                         onClick={() => setIsCustomFieldsModalOpen(true)}
@@ -3568,7 +3579,7 @@ function CardDetailSession({
                                     />
                                   </div>
 
-                                  {canEdit && (
+                                  {canManageBoard && (
                                     <button
                                       type="button"
                                       onClick={() => handleOpenDropdownOptionsModal(field)}
@@ -6957,7 +6968,7 @@ function CardDetailSession({
         )}
 
         {/* Custom Fields Manager Modal */}
-        {isCustomFieldsModalOpen && (
+        {isCustomFieldsModalOpen && canManageBoard && (
           <CustomFieldsModal
             boardId={card?.list?.board_id || boardId || ''}
             isOpen={isCustomFieldsModalOpen}

@@ -17,7 +17,12 @@ export class CommentsService {
     private readonly activitiesService: ActivitiesService,
   ) {}
 
-  private async verifyBoardAccess(boardId: string, userId: string, requireWritable = false) {
+  private async verifyBoardAccess(
+    boardId: string,
+    userId: string,
+    requireWritable = false,
+    requireCommentPermission = false,
+  ) {
     if (requireWritable) {
       await assertBoardWritable(this.supabase, boardId);
     }
@@ -63,6 +68,12 @@ export class CommentsService {
           return board;
         }
         if (wsMember.role === 'GUEST') {
+          if (requireCommentPermission) {
+            throw new ForbiddenException('Bạn cần tham gia bảng hoặc không gian làm việc để bình luận');
+          }
+          if (board.visibility === 'PUBLIC') {
+            return board;
+          }
           throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
         }
         if (board.visibility === 'PRIVATE') {
@@ -73,13 +84,21 @@ export class CommentsService {
     }
 
     if (board.visibility === 'PUBLIC') {
+      if (requireCommentPermission) {
+        throw new ForbiddenException('Bạn cần tham gia bảng hoặc không gian làm việc để bình luận');
+      }
       return board;
     }
 
     throw new ForbiddenException('Bạn không có quyền truy cập bảng này');
   }
 
-  private async verifyCardAccess(cardId: string, userId: string, requireWritable = false) {
+  private async verifyCardAccess(
+    cardId: string,
+    userId: string,
+    requireWritable = false,
+    requireCommentPermission = false,
+  ) {
     const { data: card, error: cError } = await this.supabase
       .from('cards')
       .select('id, title, list:lists (board_id)')
@@ -95,7 +114,7 @@ export class CommentsService {
       throw new NotFoundException('Không tìm thấy Bảng chứa thẻ này');
     }
 
-    const b = await this.verifyBoardAccess(boardId, userId, requireWritable);
+    const b = await this.verifyBoardAccess(boardId, userId, requireWritable, requireCommentPermission);
     const workspaceId = b.workspace_id || '';
 
     return { card, boardId, workspaceId };
@@ -113,7 +132,7 @@ export class CommentsService {
         user_id,
         content,
         created_at,
-        user:users (id, name, email, avatar)
+        user:users (id, name, avatar)
       `)
       .eq('card_id', cardId)
       .order('created_at', { ascending: true });
@@ -235,7 +254,7 @@ export class CommentsService {
 
   // Thêm bình luận mới và xử lý @mention notifications
   async createComment(cardId: string, userId: string, dto: CreateCommentDto) {
-    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true);
+    const { card, boardId, workspaceId } = await this.verifyCardAccess(cardId, userId, true, true);
     const content = dto.content.trim();
 
     if (!content) {
@@ -256,7 +275,7 @@ export class CommentsService {
         user_id,
         content,
         created_at,
-        user:users (id, name, email, avatar)
+        user:users (id, name, avatar)
       `)
       .single();
 
@@ -314,7 +333,7 @@ export class CommentsService {
       throw new ForbiddenException('Bạn chỉ có thể chỉnh sửa bình luận của chính mình');
     }
 
-    const { boardId } = await this.verifyCardAccess(existing.card_id, userId, true);
+    const { boardId } = await this.verifyCardAccess(existing.card_id, userId, true, true);
 
     const content = dto.content.trim();
     if (!content) {
@@ -331,7 +350,7 @@ export class CommentsService {
         user_id,
         content,
         created_at,
-        user:users (id, name, email, avatar)
+        user:users (id, name, avatar)
       `)
       .single();
 

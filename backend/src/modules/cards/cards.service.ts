@@ -147,6 +147,43 @@ export class CardsService {
     }
   }
 
+  private stripUserEmail(user: any): any {
+    if (!user) return user;
+    if (Array.isArray(user)) {
+      return user.map((u) => this.stripUserEmail(u));
+    }
+    if (typeof user === 'object') {
+      const { email: _email, ...safeUser } = user;
+      return safeUser;
+    }
+    return user;
+  }
+
+  private stripCardUserEmails(card: any) {
+    if (!card || typeof card !== 'object') return card;
+    return {
+      ...card,
+      creator: this.stripUserEmail(card.creator),
+      card_assignees: Array.isArray(card.card_assignees)
+        ? card.card_assignees.map((assignee: any) => ({
+            ...assignee,
+            user: this.stripUserEmail(assignee?.user),
+          }))
+        : card.card_assignees,
+      checklists: Array.isArray(card.checklists)
+        ? card.checklists.map((cl: any) => ({
+            ...cl,
+            items: Array.isArray(cl?.items)
+              ? cl.items.map((item: any) => ({
+                  ...item,
+                  user: this.stripUserEmail(item?.user),
+                }))
+              : cl?.items,
+          }))
+        : card.checklists,
+    };
+  }
+
   private sortCardChecklists(card: any) {
     if (!card || !Array.isArray(card.checklists)) {
       return card;
@@ -294,11 +331,15 @@ export class CardsService {
     }
 
     const boardId = (card.list as any)?.board_id;
-    if (boardId) {
-      await this.verifyBoardAccess(boardId, userId, false);
-    }
+    const access = boardId
+      ? await this.verifyBoardAccess(boardId, userId, false)
+      : null;
 
-    return this.sortCardChecklists(card);
+    const sortedCard = this.sortCardChecklists(card);
+    const shouldStripEmail =
+      !access || !access.canEdit || (access.isGuest && !access.canManageBoard);
+
+    return shouldStripEmail ? this.stripCardUserEmails(sortedCard) : sortedCard;
   }
 
   async update(cardId: string, userId: string, dto: UpdateCardDto) {
@@ -1032,49 +1073,67 @@ export class CardsService {
 
     const isWorkspaceOwner = (board.workspace as any)?.owner_id === userId;
     if (isWorkspaceOwner) {
-      return { role: 'ADMIN', canEdit: true };
+      return { role: 'ADMIN', canEdit: true, isGuest: false, canManageBoard: true };
     }
 
-    // 1. Kiểm tra trực tiếp trong board_members
-    const { data: boardMember } = await this.supabase
-      .from('board_members')
-      .select('id, role')
-      .eq('board_id', boardId)
-      .eq('user_id', userId)
-      .maybeSingle();
+    // 1. Kiểm tra trực tiếp trong board_members và workspace_members
+    const [{ data: boardMember }, { data: wsMember }] = await Promise.all([
+      this.supabase
+        .from('board_members')
+        .select('id, role')
+        .eq('board_id', boardId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+      board.workspace_id
+        ? this.supabase
+            .from('workspace_members')
+            .select('id, role')
+            .eq('workspace_id', board.workspace_id)
+            .eq('user_id', userId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    const isWorkspaceAdmin = wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
+    const isGuest = !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST');
 
     if (boardMember) {
       const role = boardMember.role;
-      const canEdit = role === 'ADMIN' || role === 'EDITOR' || role === 'MEMBER';
+      const canManageBoard = isWorkspaceAdmin || role === 'ADMIN';
+      const canEdit = canManageBoard || role === 'EDITOR' || role === 'MEMBER';
       if (requireEdit && !canEdit) {
         throw new ForbiddenException('Bạn chỉ có quyền xem (Viewer), không thể chỉnh sửa Board này');
       }
-      return { role: canEdit ? (role === 'ADMIN' ? 'ADMIN' : 'EDITOR') : 'VIEWER', canEdit };
+      return {
+        role: canManageBoard ? 'ADMIN' : canEdit ? 'EDITOR' : 'VIEWER',
+        canEdit,
+        isGuest,
+        canManageBoard,
+      };
     }
 
-    // Nếu không phải board_members, không thể chỉnh sửa board
+    if (isWorkspaceAdmin) {
+      return { role: 'ADMIN', canEdit: true, isGuest: false, canManageBoard: true };
+    }
+
+    // Nếu không phải board_members (và không phải WS Admin/Owner), không thể chỉnh sửa board
     if (requireEdit) {
       throw new ForbiddenException('Bạn chưa tham gia vào Bảng này hoặc không có quyền chỉnh sửa');
     }
 
     // 2. Kiểm tra quyền xem trong workspace_members
-    const { data: wsMember } = await this.supabase
-      .from('workspace_members')
-      .select('id, role')
-      .eq('workspace_id', board.workspace_id)
-      .eq('user_id', userId)
-      .maybeSingle();
-
     if (wsMember) {
-      if (wsMember.role === 'GUEST' && board.visibility !== 'PUBLIC') throw new ForbiddenException('Bạn chưa được mời vào bảng này');
+      if (wsMember.role === 'GUEST' && board.visibility !== 'PUBLIC') {
+        throw new ForbiddenException('Bạn chưa được mời vào bảng này');
+      }
       if (board.visibility === 'PRIVATE') {
         throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
       }
-      return { role: 'VIEWER', canEdit: false };
+      return { role: 'VIEWER', canEdit: false, isGuest, canManageBoard: false };
     }
 
     if (board.visibility === 'PUBLIC') {
-      return { role: 'VIEWER', canEdit: false };
+      return { role: 'VIEWER', canEdit: false, isGuest: true, canManageBoard: false };
     }
 
     throw new ForbiddenException('Bạn không có quyền thao tác trên Board này');

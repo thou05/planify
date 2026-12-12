@@ -108,13 +108,28 @@ export class ImportExportService {
       .eq('user_id', userId)
       .maybeSingle();
 
-    const canRead = isWsOwner || !!member || board.visibility === 'PUBLIC' || (wsMember && wsMember.role !== 'GUEST' && board.visibility !== 'PRIVATE');
-    const canEdit = isWsOwner || (member && ['ADMIN', 'EDITOR', 'MEMBER'].includes(member.role));
+    const isWsAdmin =
+      !!wsMember && (wsMember.role === 'ADMIN' || wsMember.role === 'OWNER');
+    const canRead =
+      isWsOwner ||
+      isWsAdmin ||
+      !!member ||
+      board.visibility === 'PUBLIC' ||
+      (wsMember && wsMember.role !== 'GUEST' && board.visibility !== 'PRIVATE');
+    const canEdit =
+      isWsOwner ||
+      isWsAdmin ||
+      (member && ['ADMIN', 'EDITOR', 'MEMBER'].includes(member.role));
     if (!canRead || (requireEdit && !canEdit)) {
       throw new ForbiddenException('Bạn không có quyền truy cập vào Bảng này');
     }
 
-    return board;
+    const isGuest =
+      !isWsOwner && (!wsMember || wsMember.role === 'GUEST');
+    const canManageBoard =
+      isWsOwner || isWsAdmin || member?.role === 'ADMIN';
+
+    return { board, isGuest, canManageBoard };
   }
 
   /**
@@ -161,7 +176,12 @@ export class ImportExportService {
       includeMembers?: boolean;
     },
   ): Promise<{ filename: string; contentType: string; buffer: Buffer }> {
-    const board = await this.verifyBoardAccess(boardId, userId);
+    const { board, isGuest, canManageBoard } = await this.verifyBoardAccess(
+      boardId,
+      userId,
+      true,
+    );
+    const canExportEmails = !isGuest || canManageBoard;
 
     const includeCards = options?.includeCards !== false;
     const includeLabels = options?.includeLabels !== false;
@@ -234,7 +254,11 @@ export class ImportExportService {
                 : [];
               const cardAssigneesList = includeMembers
                 ? (c.card_assignees || [])
-                    .map((ca: any) => ca.user?.email || ca.user?.name || ca.board_member?.user?.email || ca.board_member?.user?.name)
+                    .map((ca: any) =>
+                      canExportEmails
+                        ? ca.user?.email || ca.user?.name || ca.board_member?.user?.email || ca.board_member?.user?.name
+                        : ca.user?.name || ca.board_member?.user?.name,
+                    )
                     .filter(Boolean)
                 : [];
               const cardChecklistsList = includeChecklists
@@ -374,6 +398,14 @@ export class ImportExportService {
       contentType: 'application/json',
       buffer: Buffer.from(jsonStr, 'utf-8'),
     };
+  }
+
+  /**
+   * Verify workspace membership before validating and previewing raw import data
+   */
+  async validateImport(workspaceId: string, userId: string, rawPayload: any) {
+    await this.verifyWorkspaceAccess(workspaceId, userId);
+    return this.validateImportData(rawPayload);
   }
 
   /**
@@ -843,7 +875,7 @@ export class ImportExportService {
     userId: string,
     dto: ImportIntoBoardDto,
   ): Promise<{ boardId: string; message: string; importedCardsCount: number }> {
-    const board = await this.verifyBoardAccess(boardId, userId, true);
+    const { board } = await this.verifyBoardAccess(boardId, userId, true);
 
     const rawPayload = dto.data || (dto as any).boardData;
     const validation = this.validateImportData(rawPayload);
