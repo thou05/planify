@@ -125,7 +125,7 @@ export class ImportExportService {
     }
 
     const isGuest =
-      !isWsOwner && (!wsMember || wsMember.role === 'GUEST');
+      !isWsOwner && !isWsAdmin && (!wsMember || wsMember.role === 'GUEST');
     const canManageBoard =
       isWsOwner || isWsAdmin || member?.role === 'ADMIN';
 
@@ -181,6 +181,9 @@ export class ImportExportService {
       userId,
       true,
     );
+    if (isGuest) {
+      throw new ForbiddenException('Khách (Guest) không có quyền xuất hoặc nhập dữ liệu Bảng');
+    }
     const canExportEmails = !isGuest || canManageBoard;
 
     const includeCards = options?.includeCards !== false;
@@ -875,7 +878,10 @@ export class ImportExportService {
     userId: string,
     dto: ImportIntoBoardDto,
   ): Promise<{ boardId: string; message: string; importedCardsCount: number }> {
-    const { board } = await this.verifyBoardAccess(boardId, userId, true);
+    const { board, isGuest } = await this.verifyBoardAccess(boardId, userId, true);
+    if (isGuest) {
+      throw new ForbiddenException('Khách (Guest) không có quyền xuất hoặc nhập dữ liệu Bảng');
+    }
 
     const rawPayload = dto.data || (dto as any).boardData;
     const validation = this.validateImportData(rawPayload);

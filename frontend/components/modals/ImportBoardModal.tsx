@@ -26,6 +26,7 @@ interface ImportBoardModalProps {
   workspaceId: string;
   currentBoardId?: string;
   currentBoardTitle?: string;
+  canCreateBoard?: boolean;
   onSuccess?: (newBoardId?: string) => void;
 }
 
@@ -48,6 +49,7 @@ export default function ImportBoardModal({
   workspaceId,
   currentBoardId,
   currentBoardTitle,
+  canCreateBoard = true,
   onSuccess,
 }: ImportBoardModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -63,7 +65,7 @@ export default function ImportBoardModal({
   } | null>(null);
 
   const [destination, setDestination] = useState<'new' | 'existing'>(
-    currentBoardId ? 'existing' : 'new'
+    !canCreateBoard ? 'existing' : currentBoardId ? 'existing' : 'new'
   );
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [duplicateStrategy, setDuplicateStrategy] = useState<'skip' | 'replace' | 'create_new'>('skip');
@@ -77,7 +79,7 @@ export default function ImportBoardModal({
     setFile(null);
     setParsedData(null);
     setValidationResult(null);
-    setDestination(currentBoardId ? 'existing' : 'new');
+    setDestination(!canCreateBoard ? 'existing' : currentBoardId ? 'existing' : 'new');
     setNewBoardTitle('');
     setDuplicateStrategy('skip');
     setIsValidating(false);
@@ -94,7 +96,13 @@ export default function ImportBoardModal({
     if (isOpen) {
       resetState();
     }
-  }, [isOpen, currentBoardId]);
+  }, [isOpen, currentBoardId, canCreateBoard]);
+
+  React.useEffect(() => {
+    if (!canCreateBoard && destination !== 'existing') {
+      setDestination('existing');
+    }
+  }, [canCreateBoard, destination]);
 
   const handleClose = () => {
     resetState();
@@ -407,7 +415,7 @@ export default function ImportBoardModal({
     setErrorMsg('');
 
     try {
-      if (destination === 'new') {
+      if (destination === 'new' && canCreateBoard) {
         const payload = {
           data: parsedData,
           targetBoardName: newBoardTitle.trim() || undefined,
@@ -652,6 +660,7 @@ export default function ImportBoardModal({
 
                 <div className="space-y-2">
                   {/* Option 1: New Board */}
+                  {canCreateBoard && (
                   <div
                     onClick={() => setDestination('new')}
                     className={`p-3 rounded-md border transition-all cursor-pointer ${
@@ -694,6 +703,7 @@ export default function ImportBoardModal({
                       </div>
                     )}
                   </div>
+                  )}
 
                   {/* Option 2: Existing Board (if in a board) */}
                   {currentBoardId && (
@@ -797,7 +807,7 @@ export default function ImportBoardModal({
                 <Check className="w-3.5 h-3.5" />
               )}
               <span>
-                {destination === 'new' ? 'Tạo Bảng & Nhập dữ liệu' : 'Bắt đầu Nhập dữ liệu'}
+                {destination === 'new' && canCreateBoard ? 'Tạo Bảng & Nhập dữ liệu' : 'Bắt đầu Nhập dữ liệu'}
               </span>
             </button>
           )}

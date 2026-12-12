@@ -48,6 +48,12 @@ export class SearchService {
       .eq('owner_id', userId);
 
     const ownedWsIds = new Set((ownedWorkspaces || []).map((w: any) => w.id));
+    const adminWsIds = new Set<string>([
+      ...Array.from(ownedWsIds),
+      ...(memberWorkspaces || [])
+        .filter((m: any) => m.role === 'ADMIN' || m.role === 'OWNER')
+        .map((m: any) => m.workspace_id),
+    ]);
     const regularMemberWsIds = new Set(
       (memberWorkspaces || [])
         .filter((m: any) => m.role !== 'GUEST')
@@ -89,25 +95,26 @@ export class SearchService {
       .eq('user_id', userId);
     const myBoardIdSet = new Set((myBoardMemberships || []).map((bm: any) => bm.board_id));
 
-    // 4. Search Boards (Strictly filtering out unauthorized PRIVATE boards)
+    // 4. Search Boards (Strictly filtering out unauthorized PRIVATE boards & archived boards)
     const { data: candidateBoards } = await this.supabase
       .from('boards')
-      .select('id, name, description, workspace_id, visibility, workspaces(name)')
+      .select('id, name, description, workspace_id, visibility, is_archived, workspaces(name)')
       .in('workspace_id', allAccessibleWsIds)
       .or(`name.ilike.%${safeQ}%,description.ilike.%${safeQ}%`)
       .limit(20);
 
-    const filteredBoards = (candidateBoards || []).filter((b: any) => {
-      // Workspace Owner has full access
-      if (ownedWsIds.has(b.workspace_id)) return true;
+    const canAccessBoard = (b: any) => {
+      if (b.is_archived === true) return false;
+      // Workspace Owner / Admin has full access (including PRIVATE boards)
+      if (adminWsIds.has(b.workspace_id)) return true;
       // Direct board members have access
       if (myBoardIdSet.has(b.id)) return true;
       // Regular workspace members can see non-private boards
       if (regularMemberWsIds.has(b.workspace_id) && b.visibility !== 'PRIVATE') return true;
-      // Public boards
-      if (b.visibility === 'PUBLIC') return true;
       return false;
-    }).slice(0, 8);
+    };
+
+    const filteredBoards = (candidateBoards || []).filter(canAccessBoard).slice(0, 8);
 
     const formattedBoards = filteredBoards.map((b: any) => ({
       id: b.id,
@@ -120,18 +127,12 @@ export class SearchService {
     // 5. Get all authorized board IDs for card search
     const { data: allWorkspaceBoards } = await this.supabase
       .from('boards')
-      .select('id, name, workspace_id, visibility')
+      .select('id, name, workspace_id, visibility, is_archived')
       .in('workspace_id', allAccessibleWsIds);
 
     const authorizedBoardMap = new Map<string, string>();
     (allWorkspaceBoards || []).forEach((b: any) => {
-      const isAllowed =
-        ownedWsIds.has(b.workspace_id) ||
-        myBoardIdSet.has(b.id) ||
-        (regularMemberWsIds.has(b.workspace_id) && b.visibility !== 'PRIVATE') ||
-        b.visibility === 'PUBLIC';
-
-      if (isAllowed) {
+      if (canAccessBoard(b)) {
         authorizedBoardMap.set(b.id, b.name);
       }
     });

@@ -191,6 +191,8 @@ interface BoardFilterModalProps {
   totalFilteredCards?: number;
   totalAllCards?: number;
   allCards?: any[];
+  canEdit?: boolean;
+  isPublicNonMember?: boolean;
 }
 
 export default function BoardFilterModal({
@@ -206,6 +208,8 @@ export default function BoardFilterModal({
   totalFilteredCards = 0,
   totalAllCards = 0,
   allCards = [],
+  canEdit = true,
+  isPublicNonMember = false,
 }: BoardFilterModalProps) {
   const [isMatchDropdownOpen, setIsMatchDropdownOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
@@ -614,11 +618,14 @@ export default function BoardFilterModal({
               )}
             </div>
             <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-              Tìm theo tiêu đề, mô tả hoặc thành viên.
+              {isPublicNonMember
+                ? 'Tìm theo tiêu đề, mô tả hoặc nhãn.'
+                : 'Tìm theo tiêu đề, mô tả hoặc thành viên.'}
             </p>
           </div>
 
           {/* Section 2: Thành viên */}
+          {!isPublicNonMember && (
           <div>
             <h4 className="text-xs font-semibold text-slate-800 mb-2 flex items-center justify-between">
               <span>Thành viên</span>
@@ -649,6 +656,7 @@ export default function BoardFilterModal({
               </label>
 
               {/* Các thẻ đã chỉ định cho tôi */}
+              {canEdit && (
               <label className="flex items-center gap-2.5 cursor-pointer group hover:bg-slate-50 p-1.5 rounded-md -mx-1 transition-colors">
                 <input
                   type="checkbox"
@@ -675,6 +683,7 @@ export default function BoardFilterModal({
                   {counts.assigned_to_me}
                 </span>
               </label>
+              )}
 
               {/* Specific members in board */}
               {boardMembers.length > 0 &&
@@ -730,6 +739,7 @@ export default function BoardFilterModal({
                   })}
             </div>
           </div>
+          )}
 
           {/* Section 3: Nhãn dán (Labels) */}
           <div>

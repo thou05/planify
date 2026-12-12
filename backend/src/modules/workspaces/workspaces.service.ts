@@ -163,9 +163,17 @@ export class WorkspacesService {
       }
 
       const visibleMembers = currentUserRole === 'GUEST' ? [] : ws.members || [];
+      const rawOwner = Array.isArray(ws.owner) ? ws.owner[0] || null : ws.owner || null;
+      const visibleOwner =
+        currentUserRole === 'GUEST'
+          ? rawOwner
+            ? { id: rawOwner.id, name: rawOwner.name, avatar: rawOwner.avatar }
+            : null
+          : ws.owner;
 
       return {
         ...ws,
+        owner: visibleOwner,
         members: visibleMembers,
         currentUserRole,
         isOwner,
@@ -215,49 +223,20 @@ export class WorkspacesService {
     const currentMember = (workspace.members || []).find((m: any) => m.user_id === userId);
     const isOwner = workspace.owner_id === userId;
 
-    let currentUserRole: string;
-    if (isOwner) {
-      currentUserRole = 'OWNER';
-    } else if (currentMember) {
-      currentUserRole = currentMember.role || 'MEMBER';
-    } else {
-      // Kiểm tra nếu người dùng là Khách (Guest) trong ít nhất 1 Bảng thuộc Không gian này
-      const boardIds = (workspace.boards || []).map((b: any) => b.id);
-      let isBoardGuest = false;
-      if (boardIds.length > 0) {
-        const { data: userBm } = await this.supabase
-          .from('board_members')
-          .select('id')
-          .eq('user_id', userId)
-          .in('board_id', boardIds)
-          .limit(1);
-        if (userBm && userBm.length > 0) {
-          isBoardGuest = true;
-        }
-      }
-
-      if (!isBoardGuest) {
-        throw new ForbiddenException('Bạn không có quyền truy cập Workspace này');
-      }
-      currentUserRole = 'GUEST';
+    if (!isOwner && (!currentMember || currentMember.role === 'GUEST')) {
+      throw new ForbiddenException(
+        'Khách (Guest) chỉ có quyền truy cập trực tiếp vào các Bảng được chia sẻ, không thể truy cập trang Không gian làm việc',
+      );
     }
+
+    const currentUserRole: string = isOwner
+      ? 'OWNER'
+      : currentMember?.role || 'MEMBER';
 
     // Lọc danh sách boards theo quyền của người dùng
     let userBoards = workspace.boards || [];
     const allWsBoardIds = userBoards.map((b: any) => b.id);
-    if (currentUserRole === 'GUEST') {
-      let allowedBoardIds = new Set<string>();
-      if (allWsBoardIds.length > 0) {
-        const { data: userBoardMemberships } = await this.supabase
-          .from('board_members')
-          .select('board_id')
-          .eq('user_id', userId)
-          .in('board_id', allWsBoardIds);
-
-        allowedBoardIds = new Set((userBoardMemberships || []).map((m: any) => m.board_id));
-      }
-      userBoards = userBoards.filter((b: any) => allowedBoardIds.has(b.id));
-    } else if (currentUserRole !== 'OWNER' && currentUserRole !== 'ADMIN') {
+    if (currentUserRole !== 'OWNER' && currentUserRole !== 'ADMIN') {
       // Thành viên thường: ẩn các Board PRIVATE mà mình không tham gia
       let allowedBoardIds = new Set<string>();
       if (allWsBoardIds.length > 0) {
@@ -272,25 +251,6 @@ export class WorkspacesService {
       userBoards = userBoards.filter(
         (b: any) => b.visibility !== 'PRIVATE' || allowedBoardIds.has(b.id),
       );
-    }
-
-    // Với GUEST, ẩn danh sách members & guests toàn workspace để tránh rò rỉ dữ liệu
-    if (currentUserRole === 'GUEST') {
-      return {
-        ...workspace,
-        members: [],
-        boards: userBoards,
-        currentUserRole,
-        isOwner,
-        isAdmin: false,
-        isGuest: true,
-        guests: [],
-        singleBoardGuests: [],
-        multiBoardGuests: [],
-        guestCount: 0,
-        singleBoardGuestsCount: 0,
-        multiBoardGuestsCount: 0,
-      };
     }
 
     // Query guests from visible boards belonging to this workspace

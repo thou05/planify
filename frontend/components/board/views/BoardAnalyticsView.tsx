@@ -26,6 +26,7 @@ interface BoardAnalyticsViewProps {
   boardId: string;
   onCardClick?: (cardId: string) => void;
   canEdit?: boolean;
+  isGuest?: boolean;
 }
 
 
@@ -104,14 +105,20 @@ export default function BoardAnalyticsView({
   boardId,
   onCardClick,
   canEdit = false,
+  isGuest = false,
 }: BoardAnalyticsViewProps) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [aiInsights, setAiInsights] = useState<AiInsightsData | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(!isGuest);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const fetchAnalytics = useCallback(async () => {
+    if (isGuest) {
+      setIsLoading(false);
+      setData(null);
+      return;
+    }
     setIsLoading(true);
     setErrorMessage(null);
     try {
@@ -126,11 +133,16 @@ export default function BoardAnalyticsView({
     } finally {
       setIsLoading(false);
     }
-  }, [boardId]);
+  }, [boardId, isGuest]);
 
   useEffect(() => {
+    if (isGuest) {
+      setIsLoading(false);
+      setData(null);
+      return;
+    }
     fetchAnalytics();
-  }, [fetchAnalytics]);
+  }, [fetchAnalytics, isGuest]);
 
   const handleGenerateAiInsights = async () => {
     setIsAiLoading(true);
@@ -223,6 +235,20 @@ export default function BoardAnalyticsView({
     XLSX.writeFile(wb, `Planify_ThongKe_${data.board.name.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}.xlsx`);
   };
 
+  if (isGuest) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center min-h-[400px] text-center p-6">
+        <div className="w-12 h-12 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 mb-3 shadow-2xs">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <h3 className="text-base font-bold text-slate-900 mb-1">Không có quyền xem thống kê</h3>
+        <p className="text-sm text-slate-500 max-w-md">
+          Tính năng Thống kê &amp; Báo cáo hiệu suất chỉ dành cho Thành viên chính thức của Không gian làm việc.
+        </p>
+      </div>
+    );
+  }
+
   if (isLoading) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center min-h-[500px] text-slate-500">
@@ -274,7 +300,7 @@ export default function BoardAnalyticsView({
         </div>
 
         <div className="flex items-center gap-2 self-start md:self-auto">
-          {canEdit && (
+          {canEdit && !isGuest && (
             <>
               {/* Nút Phân tích AI */}
               <button
@@ -496,7 +522,7 @@ export default function BoardAnalyticsView({
       </div>
 
       {/* Main Charts Row */}
-      <div className={`grid grid-cols-1 ${canEdit ? 'lg:grid-cols-2' : ''} gap-6`}>
+      <div className={`grid grid-cols-1 ${canEdit && !isGuest ? 'lg:grid-cols-2' : ''} gap-6`}>
         {/* Biểu đồ Phân bổ Thẻ theo Cột (List Breakdown) */}
         <div className="p-5 rounded-lg bg-white border border-slate-300 shadow-2xs">
           <div className="flex items-center justify-between mb-4">
@@ -549,7 +575,7 @@ export default function BoardAnalyticsView({
         </div>
 
         {/* Biểu đồ Khối lượng công việc theo Thành viên (Member Workload) */}
-        {canEdit && (
+        {canEdit && !isGuest && (
           <div className="p-5 rounded-lg bg-white border border-slate-300 shadow-2xs">
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -728,9 +754,11 @@ export default function BoardAnalyticsView({
             </div>
           </div>
 
-          <div className="p-2.5 rounded-md bg-[#ffc0cb]/15 border border-[#f28d8d]/30 text-xs text-slate-700">
-            <span className="font-semibold text-[#c85a5a]">Mẹo:</span> Sử dụng tính năng <b>AI Breakdown</b> trong từng thẻ để chia nhỏ các công việc phức tạp thành checklist rõ ràng.
-          </div>
+          {canEdit && !isGuest && (
+            <div className="p-2.5 rounded-md bg-[#ffc0cb]/15 border border-[#f28d8d]/30 text-xs text-slate-700">
+              <span className="font-semibold text-[#c85a5a]">Mẹo:</span> Sử dụng tính năng <b>AI Breakdown</b> trong từng thẻ để chia nhỏ các công việc phức tạp thành checklist rõ ràng.
+            </div>
+          )}
         </div>
       </div>
 

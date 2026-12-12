@@ -15,7 +15,7 @@ async function bootstrap() {
   // CORS
   const configuredOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   const allowedOriginSuffixes = (process.env.CORS_ALLOWED_SUFFIXES || '')
@@ -28,16 +28,27 @@ async function bootstrap() {
       // Cho phép requests không có origin (curl, postman, mobile apps, uptime bots)
       if (!origin) return callback(null, true);
 
+      const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+
       // Nếu chứa dấu '*' hoặc origin có trong danh sách cho phép
-      if (configuredOrigins.includes('*') || configuredOrigins.includes(origin)) {
+      if (
+        configuredOrigins.includes('*') ||
+        configuredOrigins.includes(normalizedOrigin)
+      ) {
         return callback(null, true);
       }
 
-      // Chỉ cho phép suffix tên miền được cấu hình rõ ràng qua CORS_ALLOWED_SUFFIXES
-      if (allowedOriginSuffixes.length > 0) {
-        try {
-          const parsedUrl = new URL(origin);
-          const hostname = parsedUrl.hostname.toLowerCase();
+      // Cho phép domain Vercel chính thức & preview của dự án Planify, hoặc suffix qua CORS_ALLOWED_SUFFIXES
+      try {
+        const parsedUrl = new URL(normalizedOrigin);
+        const hostname = parsedUrl.hostname.toLowerCase();
+        if (
+          hostname === 'planify-ebon.vercel.app' ||
+          /^planify(?:-[a-z0-9-]+)?\.vercel\.app$/.test(hostname)
+        ) {
+          return callback(null, true);
+        }
+        if (allowedOriginSuffixes.length > 0) {
           const matchesSuffix = allowedOriginSuffixes.some((suffix) => {
             const normalized = suffix.startsWith('.') ? suffix : `.${suffix}`;
             return hostname.endsWith(normalized);
@@ -45,9 +56,9 @@ async function bootstrap() {
           if (matchesSuffix) {
             return callback(null, true);
           }
-        } catch {
-          // Invalid origin URL -> reject
         }
+      } catch {
+        // Invalid origin URL -> reject
       }
 
       return callback(new Error(`Origin ${origin} not allowed by CORS`), false);

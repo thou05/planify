@@ -9,6 +9,7 @@ interface ArchivedBoardsModalProps {
   isOpen: boolean;
   onClose: () => void;
   workspaceId: string;
+  isWorkspaceAdmin?: boolean;
   onRestored: () => void;
 }
 
@@ -16,21 +17,27 @@ export default function ArchivedBoardsModal({
   isOpen,
   onClose,
   workspaceId,
+  isWorkspaceAdmin = false,
   onRestored,
 }: ArchivedBoardsModalProps) {
   const [archivedBoards, setArchivedBoards] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
   const fetchArchived = async () => {
     setIsLoading(true);
+    setErrorMessage(null);
     try {
       const res = await apiClient<any[]>(`/workspaces/${workspaceId}/boards/archived`);
-      if (res.success && res.data) {
+      if (res.success && Array.isArray(res.data)) {
         setArchivedBoards(res.data);
+      } else {
+        setArchivedBoards([]);
       }
-    } catch {
-      // Error
+    } catch (err: any) {
+      setArchivedBoards([]);
+      setErrorMessage(err?.message || 'Không thể tải danh sách bảng đã lưu trữ.');
     } finally {
       setIsLoading(false);
     }
@@ -106,6 +113,11 @@ export default function ArchivedBoardsModal({
             <Loader2 className="w-5 h-5 animate-spin text-slate-700" />
             <span className="text-xs text-slate-500 font-medium">Đang tải danh sách...</span>
           </div>
+        ) : errorMessage ? (
+          <div className="py-10 text-center space-y-2">
+            <AlertCircle className="w-8 h-8 text-rose-400 mx-auto" />
+            <p className="text-xs text-rose-600 font-medium">{errorMessage}</p>
+          </div>
         ) : archivedBoards.length === 0 ? (
           <div className="py-10 text-center space-y-2">
             <AlertCircle className="w-8 h-8 text-slate-300 mx-auto" />
@@ -115,43 +127,60 @@ export default function ArchivedBoardsModal({
           </div>
         ) : (
           <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 my-2">
-            {archivedBoards.map((b) => (
-              <div key={b.id} className="py-3 flex items-center justify-between gap-3">
-                <div>
-                  <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{b.name}</h4>
-                  {b.description && (
-                    <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{b.description}</p>
-                  )}
-                  <div className="text-[10px] text-slate-400 font-mono mt-1">
-                    {b._count?.lists || 0} danh sách • {b._count?.members || 0} thành viên
+            {archivedBoards.map((b) => {
+              const canRestoreBoard = Boolean(isWorkspaceAdmin || b.canRestore || b.canDelete);
+              const canDeleteBoard = Boolean(isWorkspaceAdmin || b.canDelete);
+
+              return (
+                <div key={b.id} className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{b.name}</h4>
+                    {b.description && (
+                      <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{b.description}</p>
+                    )}
+                    <div className="text-[10px] text-slate-400 font-mono mt-1">
+                      {b._count?.lists || 0} danh sách • {b._count?.members || 0} thành viên
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canRestoreBoard || canDeleteBoard ? (
+                      <>
+                        {canRestoreBoard && (
+                          <button
+                            onClick={() => handleRestore(b.id)}
+                            disabled={actionLoadingId === b.id}
+                            className="px-3 py-1.5 bg-[#f28d8d] hover:bg-[#e57a7a] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
+                          >
+                            {actionLoadingId === b.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            )}
+                            <span>Khôi phục</span>
+                          </button>
+                        )}
+
+                        {canDeleteBoard && (
+                          <button
+                            onClick={() => handleDeletePermanently(b.id, b.name)}
+                            disabled={actionLoadingId === b.id}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                            title="Xóa vĩnh viễn"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[11px] font-medium text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md">
+                        Chỉ Quản trị viên mới có thể khôi phục
+                      </span>
+                    )}
                   </div>
                 </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => handleRestore(b.id)}
-                    disabled={actionLoadingId === b.id}
-                    className="px-3 py-1.5 bg-[#f28d8d] hover:bg-[#e57a7a] text-white rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
-                  >
-                    {actionLoadingId === b.id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    )}
-                    <span>Khôi phục</span>
-                  </button>
-
-                  <button
-                    onClick={() => handleDeletePermanently(b.id, b.name)}
-                    disabled={actionLoadingId === b.id}
-                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
-                    title="Xóa vĩnh viễn"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
