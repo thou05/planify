@@ -44,6 +44,7 @@ export async function apiClient<T = any>(
 
   const config: RequestInit = {
     method: data ? 'POST' : 'GET',
+    cache: 'no-store',
     headers: {
       ...defaultHeaders,
       ...headers,

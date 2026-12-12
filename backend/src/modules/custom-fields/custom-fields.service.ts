@@ -82,8 +82,16 @@ export class CustomFieldsService {
     return ['Tùy chọn 1', 'Tùy chọn 2', 'Tùy chọn 3'];
   }
 
-  private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
-    if (requireEdit) await assertBoardWritable(this.supabase, boardId);
+  private async verifyBoardAccess(
+    boardId: string,
+    userId: string,
+    requireEdit = false,
+    requireAdmin = false,
+  ) {
+    if (requireEdit || requireAdmin) {
+      await assertBoardWritable(this.supabase, boardId);
+    }
+
     const { data: board, error } = await this.supabase
       .from('boards')
       .select('id, workspace_id, visibility, workspace:workspaces (owner_id)')
@@ -99,6 +107,22 @@ export class CustomFieldsService {
       return board;
     }
 
+    // Kiểm tra workspace_members để công nhận Workspace ADMIN/OWNER ngang Board ADMIN
+    const { data: wsMember } = board.workspace_id
+      ? await this.supabase
+          .from('workspace_members')
+          .select('id, role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    const isWorkspaceAdmin =
+      wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
+    if (isWorkspaceAdmin) {
+      return board;
+    }
+
     // 1. Kiểm tra trực tiếp trong board_members
     const { data: boardMember } = await this.supabase
       .from('board_members')
@@ -108,30 +132,38 @@ export class CustomFieldsService {
       .maybeSingle();
 
     if (boardMember) {
+      const isBoardAdmin = boardMember.role === 'ADMIN';
       const canEdit =
         boardMember.role === 'ADMIN' ||
         boardMember.role === 'EDITOR' ||
         boardMember.role === 'MEMBER';
+
+      if (requireAdmin && !isBoardAdmin) {
+        throw new ForbiddenException(
+          'Chỉ Quản trị viên (Admin) mới có quyền cấu hình trường tùy chỉnh của bảng',
+        );
+      }
       if (requireEdit && !canEdit) {
         throw new ForbiddenException('Bạn chỉ có quyền xem (Viewer), không thể chỉnh sửa trường tùy chỉnh');
       }
       return board;
     }
 
-    // 2. Kiểm tra trong workspace_members
-    const { data: wsMember } = await this.supabase
-      .from('workspace_members')
-      .select('id, role')
-      .eq('workspace_id', board.workspace_id)
-      .eq('user_id', userId)
-      .maybeSingle();
-
+    // 2. Kiểm tra trong workspace_members (thành viên thường hoặc guest)
     if (wsMember) {
       if (wsMember.role === 'GUEST') {
-        throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        if (requireEdit || requireAdmin || board.visibility !== 'PUBLIC') {
+          throw new ForbiddenException('Khách (Guest) không có quyền truy cập Bảng này');
+        }
+        return board;
       }
       if (board.visibility === 'PRIVATE') {
         throw new ForbiddenException('Bảng này ở chế độ Riêng tư (Private), bạn không có quyền truy cập');
+      }
+      if (requireAdmin) {
+        throw new ForbiddenException(
+          'Chỉ Quản trị viên (Admin) mới có quyền cấu hình trường tùy chỉnh của bảng',
+        );
       }
       if (requireEdit) {
         throw new ForbiddenException('Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để chỉnh sửa trường tùy chỉnh');
@@ -139,7 +171,7 @@ export class CustomFieldsService {
       return board;
     }
 
-    if (board.visibility === 'PUBLIC' && !requireEdit) {
+    if (board.visibility === 'PUBLIC' && !requireEdit && !requireAdmin) {
       return board;
     }
 
@@ -201,7 +233,7 @@ export class CustomFieldsService {
   }
 
   async createCustomField(boardId: string, userId: string, dto: CreateCustomFieldDto) {
-    const board = await this.verifyBoardAccess(boardId, userId, true);
+    const board = await this.verifyBoardAccess(boardId, userId, true, true);
     const cleanName = dto.name.trim();
 
     // Kiểm tra tên trùng lặp trên cùng Board
@@ -284,7 +316,7 @@ export class CustomFieldsService {
 
     const boardId = currentField.board_id;
     const workspaceId = (currentField.board as any)?.workspace_id;
-    await this.verifyBoardAccess(boardId, userId, true);
+    await this.verifyBoardAccess(boardId, userId, true, true);
 
     const updateData: Record<string, any> = {};
     if (dto.name !== undefined) {
@@ -381,7 +413,7 @@ export class CustomFieldsService {
 
     const boardId = currentField.board_id;
     const workspaceId = (currentField.board as any)?.workspace_id;
-    await this.verifyBoardAccess(boardId, userId, true);
+    await this.verifyBoardAccess(boardId, userId, true, true);
 
     const { error } = await this.supabase
       .from('custom_fields')

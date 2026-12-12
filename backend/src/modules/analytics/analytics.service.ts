@@ -1,7 +1,7 @@
-import { assertBoardRead } from '../../common/board-access';
 import {
   Injectable,
   NotFoundException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -32,9 +32,9 @@ export interface ListStat {
 export interface MemberWorkload {
   userId: string;
   name: string;
-  email: string;
+  email?: string;
   avatar: string | null;
-  role: string;
+  role?: string;
   assignedCardsCount: number;
   completedCardsCount: number;
   overdueCardsCount: number;
@@ -133,11 +133,10 @@ export class AnalyticsService {
     return key;
   }
 
-  private async verifyBoardAccess(boardId: string, userId: string) {
-    await assertBoardRead(this.supabase, boardId, userId);
+  private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
     const { data: board, error: bError } = await this.supabase
       .from('boards')
-      .select('id, name, description, workspace_id')
+      .select('id, name, description, workspace_id, visibility, workspace:workspaces (owner_id)')
       .eq('id', boardId)
       .maybeSingle();
 
@@ -145,11 +144,68 @@ export class AnalyticsService {
       throw new NotFoundException('Không tìm thấy Bảng (Board)');
     }
 
-    return board;
+    const isWorkspaceOwner = (board.workspace as any)?.owner_id === userId;
+
+    const { data: wsMember } = board.workspace_id
+      ? await this.supabase
+          .from('workspace_members')
+          .select('id, role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    const isWorkspaceAdmin =
+      wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
+
+    const { data: boardMember } = await this.supabase
+      .from('board_members')
+      .select('id, role')
+      .eq('board_id', boardId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    const isBoardMember = !!boardMember;
+    const isWorkspaceNonGuest =
+      !!wsMember && wsMember.role !== 'GUEST' && board.visibility !== 'PRIVATE';
+
+    // Chặn non-member trên bảng PUBLIC và khách không thuộc bảng
+    const canRead =
+      isWorkspaceOwner || isWorkspaceAdmin || isBoardMember || isWorkspaceNonGuest;
+
+    if (!canRead) {
+      throw new ForbiddenException(
+        'Chỉ thành viên bảng hoặc thành viên không gian làm việc mới có quyền xem thống kê bảng này',
+      );
+    }
+
+    const canEdit =
+      isWorkspaceOwner ||
+      isWorkspaceAdmin ||
+      (!!boardMember && ['ADMIN', 'EDITOR', 'MEMBER'].includes(boardMember.role));
+
+    if (requireEdit && !canEdit) {
+      throw new ForbiddenException(
+        'Bạn chỉ có quyền xem (Viewer), không thể sử dụng phân tích AI cho bảng này',
+      );
+    }
+
+    const isGuest =
+      !isWorkspaceOwner && (!wsMember || wsMember.role === 'GUEST');
+    const canManageBoard =
+      isWorkspaceOwner ||
+      isWorkspaceAdmin ||
+      boardMember?.role === 'ADMIN';
+
+    return { board, canEdit, isGuest, canManageBoard };
   }
 
   async getBoardAnalytics(boardId: string, userId: string): Promise<BoardAnalyticsData> {
-    const board = await this.verifyBoardAccess(boardId, userId);
+    const { board, canEdit, isGuest, canManageBoard } = await this.verifyBoardAccess(
+      boardId,
+      userId,
+      false,
+    );
 
     // 1. Lấy toàn bộ lists của board
     const { data: lists, error: listsError } = await this.supabase
@@ -215,21 +271,25 @@ export class AnalyticsService {
       }
     }
 
-    // 3. Lấy toàn bộ thành viên của board
-    const { data: boardMembers } = await this.supabase
-      .from('board_members')
-      .select(`
-        id,
-        user_id,
-        role,
-        user:users (
+    // 3. Lấy toàn bộ thành viên của board (chỉ khi có quyền chỉnh sửa; VIEWER không được đọc danh sách thành viên)
+    let boardMembers: any[] = [];
+    if (canEdit) {
+      const { data: membersData } = await this.supabase
+        .from('board_members')
+        .select(`
           id,
-          name,
-          email,
-          avatar
-        )
-      `)
-      .eq('board_id', boardId);
+          user_id,
+          role,
+          user:users (
+            id,
+            name,
+            email,
+            avatar
+          )
+        `)
+        .eq('board_id', boardId);
+      boardMembers = membersData || [];
+    }
 
     // 4. Lấy toàn bộ labels của board
     const { data: boardLabels } = await this.supabase
@@ -377,7 +437,7 @@ export class AnalyticsService {
       const cardAssignees = card.card_assignees || [];
       if (cardAssignees.length === 0) {
         unassignedCardsCount += 1;
-      } else {
+      } else if (canEdit) {
         const isOverdue = !isDone && card.due_date && new Date(card.due_date) < now;
         cardAssignees.forEach((ca: any) => {
           const u = ca.user || ca.board_member?.user;
@@ -448,24 +508,30 @@ export class AnalyticsService {
       };
     });
 
-    // Tính member stats
-    const members: MemberWorkload[] = Array.from(memberStatCounts.values())
-      .map((item) => {
-        const rate =
-          item.total > 0 ? Math.round((item.completed / item.total) * 100) : 0;
-        return {
-          userId: item.user.id,
-          name: item.user.name,
-          email: item.user.email,
-          avatar: item.user.avatar,
-          role: item.role,
-          assignedCardsCount: item.total,
-          completedCardsCount: item.completed,
-          overdueCardsCount: item.overdue,
-          completionRate: rate,
-        };
-      })
-      .sort((a, b) => b.assignedCardsCount - a.assignedCardsCount);
+    // Tính member stats (VIEWER trả về mảng rỗng; Guest Editor ẩn email)
+    const canViewEmails = canEdit && (!isGuest || canManageBoard);
+    const members: MemberWorkload[] = !canEdit
+      ? []
+      : Array.from(memberStatCounts.values())
+          .map((item) => {
+            const rate =
+              item.total > 0 ? Math.round((item.completed / item.total) * 100) : 0;
+            const memberItem: MemberWorkload = {
+              userId: item.user.id,
+              name: item.user.name,
+              avatar: item.user.avatar,
+              role: item.role,
+              assignedCardsCount: item.total,
+              completedCardsCount: item.completed,
+              overdueCardsCount: item.overdue,
+              completionRate: rate,
+            };
+            if (canViewEmails) {
+              memberItem.email = item.user.email;
+            }
+            return memberItem;
+          })
+          .sort((a, b) => b.assignedCardsCount - a.assignedCardsCount);
 
     // Tính label stats
     const labelStats: LabelStat[] = Array.from(labelStatCounts.values())
@@ -530,6 +596,7 @@ export class AnalyticsService {
     generatedAt: string;
     source: 'GEMINI' | 'HEURISTIC';
   }> {
+    await this.verifyBoardAccess(boardId, userId, true);
     const data = await this.getBoardAnalytics(boardId, userId);
     const { summary, lists, members, checklists, urgentCards } = data;
 

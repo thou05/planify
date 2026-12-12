@@ -18,6 +18,7 @@ interface ExportBoardModalProps {
   onClose: () => void;
   boardId: string;
   boardTitle: string;
+  canEdit?: boolean;
 }
 
 export default function ExportBoardModal({
@@ -25,6 +26,7 @@ export default function ExportBoardModal({
   onClose,
   boardId,
   boardTitle,
+  canEdit = true,
 }: ExportBoardModalProps) {
   const [format, setFormat] = useState<'json' | 'xlsx'>('json');
   const [includeCards, setIncludeCards] = useState(true);
@@ -49,7 +51,7 @@ export default function ExportBoardModal({
         includeCards: String(includeCards),
         includeLabels: String(includeLabels),
         includeChecklists: String(includeChecklists),
-        includeMembers: String(includeMembers),
+        includeMembers: String(canEdit ? includeMembers : false),
       });
 
       const response = await fetch(`${apiUrl}/boards/${boardId}/export?${params.toString()}`, {
@@ -210,15 +212,17 @@ export default function ExportBoardModal({
                 <span>Checklists & Công việc phụ</span>
               </label>
 
-              <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeMembers}
-                  onChange={(e) => setIncludeMembers(e.target.checked)}
-                  className="rounded border-slate-300 text-[#f28d8d] focus:ring-[#87ceeb] accent-[#f28d8d]"
-                />
-                <span>Danh sách thành viên (Members)</span>
-              </label>
+              {canEdit && (
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeMembers}
+                    onChange={(e) => setIncludeMembers(e.target.checked)}
+                    className="rounded border-slate-300 text-[#f28d8d] focus:ring-[#87ceeb] accent-[#f28d8d]"
+                  />
+                  <span>Danh sách thành viên (Members)</span>
+                </label>
+              )}
             </div>
           </div>
 

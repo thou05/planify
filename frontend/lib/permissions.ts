@@ -12,11 +12,16 @@ export interface BoardPermissionContext {
   workspaceRole?: WorkspaceRole | null;
   isWorkspaceOwner?: boolean;
   isWorkspaceAdmin?: boolean;
+  isBoardMember?: boolean;
+  isGuest?: boolean;
+  isPublicNonMember?: boolean;
   canEdit?: boolean;
+  canManageBoard?: boolean;
   canManageMembers?: boolean;
   canInviteMembers?: boolean;
   canDelete?: boolean;
   canChangeVisibility?: boolean;
+  canClaimEditor?: boolean;
   isArchived?: boolean;
   editor_join_mode?: EditorJoinMode;
 }
@@ -45,6 +50,7 @@ export function canManageWorkspaceMembers(ctx?: WorkspacePermissionContext | nul
 // Board Permissions
 export function canManageBoard(ctx?: BoardPermissionContext | null): boolean {
   if (!ctx) return false;
+  if (ctx.canManageBoard !== undefined) return ctx.canManageBoard;
   if (ctx.canDelete !== undefined) return ctx.canDelete;
   return ctx.isWorkspaceOwner === true || ctx.isWorkspaceAdmin === true || ctx.workspaceRole === 'ADMIN' || ctx.boardRole === 'ADMIN';
 }
@@ -81,6 +87,10 @@ export function canManageBoardMembers(ctx?: BoardPermissionContext | null): bool
   return ctx.isWorkspaceOwner === true || ctx.isWorkspaceAdmin === true || ctx.workspaceRole === 'ADMIN' || ctx.boardRole === 'ADMIN';
 }
 
+export function canViewShareModal(ctx?: BoardPermissionContext | null): boolean {
+  return canManageBoardMembers(ctx) || canInviteBoardMember(ctx);
+}
+
 export function canAssignCard(ctx?: BoardPermissionContext | null): boolean {
   return canEditBoardContent(ctx);
 }
@@ -88,6 +98,7 @@ export function canAssignCard(ctx?: BoardPermissionContext | null): boolean {
 export function canComment(ctx?: BoardPermissionContext | null): boolean {
   if (!ctx) return false;
   if (ctx.isArchived) return false;
+  if (ctx.isPublicNonMember === true) return false;
   return true;
 }
 

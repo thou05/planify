@@ -142,8 +142,16 @@ export class AutomationsService {
   // ACCESS VERIFICATION
   // ============================================================================
 
-  private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
-    if (requireEdit) await assertBoardWritable(this.supabase, boardId);
+  private async verifyBoardAccess(
+    boardId: string,
+    userId: string,
+    requireEdit = false,
+    requireAdmin = false,
+  ) {
+    if (requireEdit || requireAdmin) {
+      await assertBoardWritable(this.supabase, boardId);
+    }
+
     const { data: board, error: bError } = await this.supabase
       .from('boards')
       .select('id, workspace_id, visibility, workspace:workspaces (owner_id)')
@@ -159,6 +167,21 @@ export class AutomationsService {
       return { board, workspaceId: board.workspace_id };
     }
 
+    const { data: wsMember } = board.workspace_id
+      ? await this.supabase
+          .from('workspace_members')
+          .select('id, role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    const isWorkspaceAdmin =
+      wsMember?.role === 'ADMIN' || wsMember?.role === 'OWNER';
+    if (isWorkspaceAdmin) {
+      return { board, workspaceId: board.workspace_id };
+    }
+
     const { data: boardMember } = await this.supabase
       .from('board_members')
       .select('id, role')
@@ -167,19 +190,20 @@ export class AutomationsService {
       .maybeSingle();
 
     if (boardMember) {
+      const isBoardAdmin = boardMember.role === 'ADMIN';
       const canEdit = ['ADMIN', 'EDITOR', 'MEMBER'].includes(boardMember.role);
+      if (requireAdmin && !isBoardAdmin) {
+        throw new ForbiddenException(
+          'Chỉ Quản trị viên (Admin) mới có quyền cấu hình quy tắc tự động',
+        );
+      }
       if (requireEdit && !canEdit) {
-        throw new ForbiddenException('Bạn chỉ có quyền xem (Viewer), không thể thay đổi quy tắc tự động');
+        throw new ForbiddenException(
+          'Bạn chỉ có quyền xem (Viewer), không thể truy cập hoặc thay đổi quy tắc tự động',
+        );
       }
       return { board, workspaceId: board.workspace_id };
     }
-
-    const { data: wsMember } = await this.supabase
-      .from('workspace_members')
-      .select('id, role')
-      .eq('workspace_id', board.workspace_id)
-      .eq('user_id', userId)
-      .maybeSingle();
 
     if (wsMember) {
       if (wsMember.role === 'GUEST') {
@@ -188,13 +212,20 @@ export class AutomationsService {
       if (board.visibility === 'PRIVATE') {
         throw new ForbiddenException('Bảng này ở chế độ Riêng tư, bạn không có quyền truy cập');
       }
+      if (requireAdmin) {
+        throw new ForbiddenException(
+          'Chỉ Quản trị viên (Admin) mới có quyền cấu hình quy tắc tự động',
+        );
+      }
       if (requireEdit) {
-        throw new ForbiddenException('Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để chỉnh sửa quy tắc tự động');
+        throw new ForbiddenException(
+          'Bạn cần tham gia Bảng với quyền Biên tập viên (Editor) hoặc Quản trị viên (Admin) để truy cập quy tắc tự động',
+        );
       }
       return { board, workspaceId: board.workspace_id };
     }
 
-    if (board.visibility === 'PUBLIC' && !requireEdit) {
+    if (board.visibility === 'PUBLIC' && !requireEdit && !requireAdmin) {
       return { board, workspaceId: board.workspace_id };
     }
 
@@ -206,7 +237,7 @@ export class AutomationsService {
   // ============================================================================
 
   async findAllByBoard(boardId: string, userId: string, type?: string): Promise<AutomationRuleItem[]> {
-    await this.verifyBoardAccess(boardId, userId, false);
+    await this.verifyBoardAccess(boardId, userId, true);
     const all = this.loadAllAutomations();
     let boardAutomations = all.filter((a) => a.board_id === boardId);
 
@@ -225,12 +256,12 @@ export class AutomationsService {
     if (!item) {
       throw new NotFoundException('Không tìm thấy quy tắc tự động');
     }
-    await this.verifyBoardAccess(item.board_id, userId, false);
+    await this.verifyBoardAccess(item.board_id, userId, true);
     return item;
   }
 
   async create(boardId: string, userId: string, dto: CreateAutomationDto): Promise<AutomationRuleItem> {
-    const { workspaceId } = await this.verifyBoardAccess(boardId, userId, true);
+    const { workspaceId } = await this.verifyBoardAccess(boardId, userId, true, true);
 
     const now = new Date().toISOString();
     const newAutomation: AutomationRuleItem = {
@@ -314,7 +345,7 @@ export class AutomationsService {
     }
 
     const current = all[index];
-    const { workspaceId } = await this.verifyBoardAccess(current.board_id, userId, true);
+    const { workspaceId } = await this.verifyBoardAccess(current.board_id, userId, true, true);
 
     const updated: AutomationRuleItem = {
       ...current,
@@ -376,7 +407,7 @@ export class AutomationsService {
     }
 
     const target = all[index];
-    const { workspaceId } = await this.verifyBoardAccess(target.board_id, userId, true);
+    const { workspaceId } = await this.verifyBoardAccess(target.board_id, userId, true, true);
 
     all.splice(index, 1);
     this.saveAllAutomations(all);
@@ -433,7 +464,7 @@ export class AutomationsService {
   // ============================================================================
 
   async getExecutionLogs(boardId: string, userId: string, limit = 50): Promise<AutomationExecutionLog[]> {
-    await this.verifyBoardAccess(boardId, userId, false);
+    await this.verifyBoardAccess(boardId, userId, true);
     const logs = this.loadAllLogs();
     return logs
       .filter((l) => l.board_id === boardId)

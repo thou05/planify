@@ -5,7 +5,6 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
-import { assertBoardRead } from '../../common/board-access';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateBoardDto } from './dto/create-board.dto';
 import { UpdateBoardDto } from './dto/update-board.dto';
@@ -46,6 +45,47 @@ export class BoardsService {
     private readonly activitiesService: ActivitiesService,
     private readonly notificationsService: NotificationsService,
   ) {}
+
+  private stripUserEmail(user: any): any {
+    if (!user) return user;
+    if (Array.isArray(user)) {
+      return user.map((u) => this.stripUserEmail(u));
+    }
+    if (typeof user === 'object') {
+      const { email: _email, ...safeUser } = user;
+      return safeUser;
+    }
+    return user;
+  }
+
+  private stripListsUserEmails(lists: any[]) {
+    if (!Array.isArray(lists)) return lists;
+    return lists.map((list: any) => ({
+      ...list,
+      cards: Array.isArray(list?.cards)
+        ? list.cards.map((card: any) => ({
+            ...card,
+            card_assignees: Array.isArray(card?.card_assignees)
+              ? card.card_assignees.map((assignee: any) => ({
+                  ...assignee,
+                  user: this.stripUserEmail(assignee?.user),
+                }))
+              : card?.card_assignees,
+            checklists: Array.isArray(card?.checklists)
+              ? card.checklists.map((cl: any) => ({
+                  ...cl,
+                  items: Array.isArray(cl?.items)
+                    ? cl.items.map((item: any) => ({
+                        ...item,
+                        user: this.stripUserEmail(item?.user),
+                      }))
+                    : cl?.items,
+                }))
+              : card?.checklists,
+          }))
+        : list?.cards,
+    }));
+  }
 
   async create(workspaceId: string, userId: string, dto: CreateBoardDto) {
     const wsAccess = await this.verifyWorkspaceAccess(workspaceId, userId);
@@ -377,12 +417,21 @@ export class BoardsService {
     const isGuest = !isWorkspaceOwner && !isWorkspaceAdmin && (!wsMember || wsMember.role === 'GUEST');
     const isWorkspaceMember = Boolean(isWorkspaceOwner || isWorkspaceAdmin || (wsMember && wsMember.role !== 'GUEST'));
     const isBoardMember = Boolean(currentMember);
+    const isPublicNonMember = !isBoardMember && !isWorkspaceMember;
 
     const canEdit = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN' || currentUserBoardRole === 'EDITOR';
-    const canManageMembers = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
+    const canManageBoard = isWorkspaceOwner || isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
+    const canManageMembers = canManageBoard;
     const canInviteMembers = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN' || currentUserBoardRole === 'EDITOR';
     const canDelete = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
     const canChangeVisibility = isWorkspaceAdmin || currentUserBoardRole === 'ADMIN';
+    const canComment = isBoardMember || (isWorkspaceMember && !isGuest);
+    const rawEditorJoinMode = b.editor_join_mode || 'REQUEST';
+    const canClaimEditor =
+      !canEdit &&
+      isWorkspaceMember &&
+      !isGuest &&
+      (rawEditorJoinMode === 'AUTO_WORKSPACE' || rawEditorJoinMode === 'WORKSPACE_AUTO_JOIN');
 
     // Sắp xếp lists, cards, checklists và checklist_items ổn định theo position (tie-breaker id)
     if (b.lists) {
@@ -423,9 +472,35 @@ export class BoardsService {
     const { background, icon } = extractBoardAppearance(b.background, b.icon);
     const hasPendingEditorRequest = Boolean(pendingReqRes?.data);
 
-    return {
+    const isViewerOrPublic = (!canManageMembers && !canInviteMembers) || isPublicNonMember;
+    const isEditorNonAdmin = canInviteMembers && !canManageMembers;
+
+    let sanitizedWorkspace = b.workspace;
+    let sanitizedLists = b.lists;
+    let sanitizedMembers = b.members || [];
+
+    if (isViewerOrPublic) {
+      sanitizedLists = this.stripListsUserEmails(b.lists);
+      sanitizedMembers = [];
+      if (isPublicNonMember && b.workspace) {
+        sanitizedWorkspace = {
+          id: (b.workspace as any).id,
+          name: (b.workspace as any).name,
+        };
+      }
+    } else if (isEditorNonAdmin && isGuest) {
+      sanitizedLists = this.stripListsUserEmails(b.lists);
+      sanitizedMembers = (b.members || []).map((m: any) => ({
+        ...m,
+        user: this.stripUserEmail(m?.user),
+      }));
+    }
+
+    const result: any = {
       ...b,
-      editor_join_mode: b.editor_join_mode || 'REQUEST',
+      workspace: sanitizedWorkspace,
+      lists: sanitizedLists,
+      members: sanitizedMembers,
       hasPendingEditorRequest,
       is_archived: b.is_archived ?? false,
       visibility: b.visibility || 'WORKSPACE',
@@ -437,36 +512,32 @@ export class BoardsService {
       isWorkspaceMember,
       isBoardMember,
       isGuest,
+      isPublicNonMember,
       canEdit,
+      canManageBoard,
       canManageMembers,
       canInviteMembers,
       canDelete,
       canChangeVisibility,
+      canComment,
+      canClaimEditor,
     };
+
+    if (canManageBoard) {
+      result.editor_join_mode = rawEditorJoinMode;
+    } else {
+      delete result.editor_join_mode;
+    }
+
+    return result;
   }
 
   async update(boardId: string, userId: string, dto: UpdateBoardDto) {
     const board = await this.findById(boardId, userId);
-    if (!board.canEdit) {
-      throw new ForbiddenException('Bạn không có quyền chỉnh sửa thông tin Board này');
-    }
-
-    if ((dto.name !== undefined || dto.description !== undefined) && !board.canManageMembers && !board.isWorkspaceOwner && !board.isWorkspaceAdmin) {
-      throw new ForbiddenException('Chỉ Quản trị viên Bảng (Admin) hoặc Quản trị viên Workspace mới có quyền đổi tên hoặc mô tả Bảng');
-    }
-
-    if (dto.visibility !== undefined && !board.canChangeVisibility && !board.isWorkspaceAdmin && !board.isWorkspaceOwner) {
+    if (!board.canManageBoard) {
       throw new ForbiddenException(
-        'Chỉ Quản trị viên (Admin) hoặc Chủ sở hữu Workspace mới có quyền thay đổi quyền hiển thị của Board',
+        'Chỉ Quản trị viên Bảng (Admin) hoặc Quản trị viên Workspace mới có quyền chỉnh sửa cấu hình Bảng này',
       );
-    }
-
-    if (dto.editor_join_mode !== undefined && !board.canManageMembers && !board.isWorkspaceAdmin && !board.isWorkspaceOwner) {
-      throw new ForbiddenException('Chỉ Quản trị viên Bảng (Admin) hoặc Quản trị viên Workspace mới có quyền đổi chế độ gia nhập của Board');
-    }
-
-    if (dto.is_archived !== undefined && !board.canDelete && !board.isWorkspaceOwner && !board.isWorkspaceAdmin) {
-      throw new ForbiddenException('Chỉ Quản trị viên Board hoặc Quản trị viên Workspace mới có quyền lưu trữ');
     }
 
     const updateData: Record<string, any> = {};
@@ -554,15 +625,10 @@ export class BoardsService {
   }
 
   async toggleFavorite(boardId: string, userId: string) {
-    await assertBoardRead(this.supabase, boardId, userId);
-
-    const { data: board } = await this.supabase
-      .from('boards')
-      .select('id, is_favorite')
-      .eq('id', boardId)
-      .maybeSingle();
-
-    if (!board) throw new NotFoundException('Không tìm thấy Board');
+    const board = await this.findById(boardId, userId);
+    if (!board.canEdit) {
+      throw new ForbiddenException('Bạn không có quyền thay đổi trạng thái yêu thích của Bảng này');
+    }
 
     const newFav = !board.is_favorite;
     const { error } = await this.supabase
@@ -834,7 +900,10 @@ export class BoardsService {
   }
 
   async getBoardMembers(boardId: string, userId: string) {
-    await this.findById(boardId, userId);
+    const board = await this.findById(boardId, userId);
+    if (!board.canManageMembers && !board.canInviteMembers) {
+      throw new ForbiddenException('Bạn không có quyền xem danh sách thành viên của bảng này');
+    }
 
     const { data: members, error } = await this.supabase
       .from('board_members')
@@ -850,11 +919,22 @@ export class BoardsService {
 
     if (error) throw new BadRequestException(error.message);
 
-    return members || [];
+    const list = members || [];
+    if (!board.canManageMembers && board.isGuest) {
+      return list.map((m: any) => ({
+        ...m,
+        user: this.stripUserEmail(m?.user),
+      }));
+    }
+
+    return list;
   }
 
   async getAssignableMembers(boardId: string, userId: string) {
-    await this.findById(boardId, userId);
+    const board = await this.findById(boardId, userId);
+    if (!board.canEdit) {
+      throw new ForbiddenException('Bạn không có quyền truy cập danh sách gán thành viên');
+    }
 
     // Nghiệp vụ: Chỉ thành viên Board có role ADMIN hoặc EDITOR mới có thể được phân công Card
     const { data: members, error } = await this.supabase
@@ -872,7 +952,15 @@ export class BoardsService {
 
     if (error) throw new BadRequestException(error.message);
 
-    return members || [];
+    const list = members || [];
+    if (board.isGuest && !board.canManageMembers) {
+      return list.map((m: any) => ({
+        ...m,
+        user: this.stripUserEmail(m?.user),
+      }));
+    }
+
+    return list;
   }
 
   async addBoardMember(boardId: string, currentUserId: string, dto: AddBoardMemberDto) {
@@ -883,7 +971,7 @@ export class BoardsService {
     }
 
     // Nếu người mời là EDITOR, vai trò của thành viên mới bắt buộc phải là EDITOR (Section 8.1)
-    const roleToAssign = board.currentUserBoardRole === 'ADMIN' ? (dto.role || 'EDITOR') : 'EDITOR';
+    const roleToAssign = board.canManageMembers ? (dto.role || 'EDITOR') : 'EDITOR';
 
     // Kiểm tra xem targetUser có thuộc Workspace không (hoặc là chủ sở hữu workspace)
     const isWsOwner = (board.workspace as any)?.owner_id === dto.userId;
@@ -947,6 +1035,13 @@ export class BoardsService {
         type: 'BOARD_INVITE',
       }).catch(() => {});
     }
+
+    this.supabase.emitBoardEvent(boardId, 'BOARD_MEMBERS_CHANGED', {
+      senderId: currentUserId,
+      targetUserId: dto.userId,
+      action: 'ADDED',
+      role: roleToAssign,
+    });
 
     return newMember;
   }
@@ -1044,6 +1139,9 @@ export class BoardsService {
 
     this.supabase.emitBoardEvent(boardId, 'BOARD_MEMBERS_CHANGED', {
       senderId: currentUserId,
+      targetUserId,
+      action: 'ROLE_UPDATED',
+      role: dto.role,
     });
 
     return updated;
@@ -1128,6 +1226,8 @@ export class BoardsService {
 
     this.supabase.emitBoardEvent(boardId, 'BOARD_MEMBERS_CHANGED', {
       senderId: currentUserId,
+      targetUserId,
+      action: 'REMOVED',
     });
 
     return { message: 'Đã xóa thành viên khỏi Board' };
@@ -1188,7 +1288,7 @@ export class BoardsService {
 
     const email = dto.email.trim().toLowerCase();
     // Nếu Actor là EDITOR, role mời bắt buộc là EDITOR (chỉ Admin mới được chọn role khác)
-    const role = board.currentUserBoardRole === 'ADMIN' ? (dto.role || 'EDITOR') : 'EDITOR';
+    const role = board.canManageMembers ? (dto.role || 'EDITOR') : 'EDITOR';
 
     // 1. Kiểm tra xem người dùng đã là thành viên của Board chưa
     const { data: targetUser } = await this.supabase
@@ -1537,8 +1637,8 @@ export class BoardsService {
 
   async uploadBackground(boardId: string, file: Express.Multer.File, userId: string) {
     const board = await this.findById(boardId, userId);
-    if (!board.canEdit) {
-      throw new ForbiddenException('Bạn không có quyền thay đổi hình nền của Bảng này');
+    if (!board.canManageMembers) {
+      throw new ForbiddenException('Chỉ Quản trị viên Bảng (Admin) hoặc Quản trị viên Workspace mới có quyền thay đổi hình nền của Bảng này');
     }
 
     if (!file || !file.buffer) {
@@ -1601,8 +1701,8 @@ export class BoardsService {
 
   async uploadIcon(boardId: string, file: Express.Multer.File, userId: string) {
     const board = await this.findById(boardId, userId);
-    if (!board.canEdit) {
-      throw new ForbiddenException('Bạn không có quyền thay đổi biểu tượng của Bảng này');
+    if (!board.canManageMembers) {
+      throw new ForbiddenException('Chỉ Quản trị viên Bảng (Admin) hoặc Quản trị viên Workspace mới có quyền thay đổi biểu tượng của Bảng này');
     }
 
     if (!file || !file.buffer) {
@@ -1712,13 +1812,27 @@ export class BoardsService {
 
     const recipientIds = new Set<string>();
 
-    (board.members || []).forEach((m: any) => {
-      if (m.role === 'ADMIN' && m.user_id !== userId) {
+    const { data: boardAdmins } = await this.supabase
+      .from('board_members')
+      .select('user_id')
+      .eq('board_id', boardId)
+      .eq('role', 'ADMIN');
+
+    (boardAdmins || []).forEach((m: any) => {
+      if (m.user_id && m.user_id !== userId) {
         recipientIds.add(m.user_id);
       }
     });
 
-    const wsOwnerId = (board.workspace as any)?.owner_id;
+    let wsOwnerId = (board.workspace as any)?.owner_id;
+    if (!wsOwnerId && board.workspace_id) {
+      const { data: wsInfo } = await this.supabase
+        .from('workspaces')
+        .select('owner_id')
+        .eq('id', board.workspace_id)
+        .maybeSingle();
+      wsOwnerId = wsInfo?.owner_id;
+    }
     if (wsOwnerId && wsOwnerId !== userId) {
       recipientIds.add(wsOwnerId);
     }
@@ -1772,7 +1886,14 @@ export class BoardsService {
   async claimEditor(boardId: string, userId: string) {
     const board = await this.findById(boardId, userId);
 
-    if (board.editor_join_mode !== 'AUTO_WORKSPACE') {
+    const { data: rawBoard } = await this.supabase
+      .from('boards')
+      .select('editor_join_mode')
+      .eq('id', boardId)
+      .maybeSingle();
+
+    const mode = rawBoard?.editor_join_mode;
+    if (mode !== 'AUTO_WORKSPACE' && mode !== 'WORKSPACE_AUTO_JOIN') {
       throw new BadRequestException('Bảng này không cho phép tự động nhận quyền Biên tập viên. Vui lòng gửi yêu cầu phê duyệt.');
     }
 

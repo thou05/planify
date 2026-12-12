@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, use } from 'react';
+import React, { useState, useEffect, use, useRef } from 'react';
 import { confirmDialog, alertDialog } from '@/components/ui/AppDialog';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -81,6 +81,7 @@ export default function WorkspaceDetailPage({
   // Sub-tabs in Member Management
   const [memberSubTab, setMemberSubTab] = useState<'members' | 'guests' | 'invites'>('members');
   const [actionGuestId, setActionGuestId] = useState<string | null>(null);
+  const confirmingRemoveRef = useRef(false);
 
   // Workspace Activities State
   const [activities, setActivities] = useState<ActivityItem[]>([]);
@@ -313,15 +314,76 @@ export default function WorkspaceDetailPage({
   };
 
   const handleRemoveMember = async (targetUserId: string, memberName: string) => {
-    if (!(await confirmDialog({ title: 'Xóa thành viên', message: `Bạn có chắc muốn xóa thành viên "${memberName}" khỏi Workspace này?`, variant: 'danger', confirmText: 'Xóa' }))) return;
+    if (confirmingRemoveRef.current) return;
+    const displayName = memberName || 'thành viên này';
+    confirmingRemoveRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog({
+        title: 'Xác nhận xóa thành viên',
+        message: (
+          <span>
+            Bạn có chắc chắn muốn xóa{' '}
+            <strong className="font-semibold text-slate-900 dark:text-slate-100">{displayName}</strong> khỏi Workspace này không? Thành viên sẽ mất quyền truy cập vào Không gian làm việc.
+          </span>
+        ),
+        variant: 'danger',
+        confirmText: 'Xác nhận xóa',
+        cancelText: 'Hủy',
+      });
+    } finally {
+      confirmingRemoveRef.current = false;
+    }
+    if (!confirmed) return;
+
+    const removedMember = (workspace?.members || []).find(
+      (m: any) => (m.user_id || m.user?.id) === targetUserId
+    );
+    const restoreMember = () => {
+      if (removedMember) {
+        setWorkspace((prev: any) => {
+          if (!prev) return prev;
+          const exists = (prev.members || []).some(
+            (m: any) => (m.user_id || m.user?.id) === targetUserId
+          );
+          return exists ? prev : { ...prev, members: [...(prev.members || []), removedMember] };
+        });
+      }
+      void fetchWorkspace();
+    };
+
+    setWorkspace((prev: any) =>
+      prev
+        ? {
+            ...prev,
+            members: (prev.members || []).filter(
+              (m: any) => (m.user_id || m.user?.id) !== targetUserId
+            ),
+          }
+        : prev
+    );
 
     try {
-      await apiClient(`/workspaces/${workspaceId}/members/${targetUserId}`, {
+      const res = await apiClient(`/workspaces/${workspaceId}/members/${targetUserId}`, {
         method: 'DELETE',
       });
-      fetchWorkspace();
+      if (res.success !== false) {
+        void fetchWorkspace();
+      } else {
+        restoreMember();
+        void alertDialog({
+          title: 'Không thể xóa thành viên',
+          message: res.message || 'Không thể xóa thành viên',
+          variant: 'error',
+        });
+      }
     } catch (err: any) {
-      void alertDialog({ message: err.message || 'Không thể xóa thành viên', variant: 'error' });
+      restoreMember();
+      void alertDialog({
+        title: 'Không thể xóa thành viên',
+        message: err?.message || 'Không thể xóa thành viên',
+        variant: 'error',
+      });
     }
   };
 
@@ -343,16 +405,51 @@ export default function WorkspaceDetailPage({
   };
 
   const handleConvertGuest = async (guestUserId: string, role: string = 'MEMBER') => {
+    const existingGuest = (workspace?.guests || []).find(
+      (g: any) => (g.user_id || g.user?.id) === guestUserId
+    );
     try {
       setActionGuestId(guestUserId);
+      if (existingGuest) {
+        setWorkspace((prev: any) => {
+          if (!prev) return prev;
+          const nextGuests = (prev.guests || []).filter(
+            (g: any) => (g.user_id || g.user?.id) !== guestUserId
+          );
+          const alreadyMember = (prev.members || []).some(
+            (m: any) => (m.user_id || m.user?.id) === guestUserId
+          );
+          const nextMembers = alreadyMember
+            ? prev.members
+            : [
+                ...(prev.members || []),
+                {
+                  id: `converted-${guestUserId}`,
+                  user_id: guestUserId,
+                  role,
+                  user: existingGuest.user || existingGuest,
+                },
+              ];
+          return {
+            ...prev,
+            guests: nextGuests,
+            guestCount: nextGuests.length,
+            members: nextMembers,
+          };
+        });
+      }
       const res = await apiClient(`/workspaces/${workspaceId}/guests/${guestUserId}/convert`, {
         method: 'POST',
         data: { role },
       });
-      if (res.success) {
+      if (res.success !== false) {
         await fetchWorkspace();
+      } else {
+        await fetchWorkspace();
+        void alertDialog({ message: res.message || 'Không thể chuyển đổi khách thành thành viên', variant: 'error' });
       }
     } catch (err: any) {
+      await fetchWorkspace();
       void alertDialog({ message: err?.message || 'Không thể chuyển đổi khách thành thành viên', variant: 'error' });
     } finally {
       setActionGuestId(null);
@@ -360,19 +457,84 @@ export default function WorkspaceDetailPage({
   };
 
   const handleRemoveGuest = async (guestUserId: string, guestName?: string) => {
-    const confirmMsg = `Bạn có chắc chắn muốn xóa khách "${guestName || 'này'}" khỏi toàn bộ các Bảng trong Không gian làm việc không?`;
-    if (!(await confirmDialog({ title: 'Xóa khách', message: confirmMsg, variant: 'danger', confirmText: 'Xóa' }))) return;
+    if (confirmingRemoveRef.current) return;
+    const displayName = guestName || 'khách này';
+    confirmingRemoveRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog({
+        title: 'Xác nhận xóa khách',
+        message: (
+          <span>
+            Bạn có chắc chắn muốn xóa khách{' '}
+            <strong className="font-semibold text-slate-900 dark:text-slate-100">{displayName}</strong> khỏi toàn bộ các Bảng trong Không gian làm việc không?
+          </span>
+        ),
+        variant: 'danger',
+        confirmText: 'Xác nhận xóa',
+        cancelText: 'Hủy',
+      });
+    } finally {
+      confirmingRemoveRef.current = false;
+    }
+    if (!confirmed) return;
+
+    const removedGuest = (workspace?.guests || []).find(
+      (g: any) => (g.user_id || g.user?.id) === guestUserId
+    );
+    const restoreGuest = () => {
+      if (removedGuest) {
+        setWorkspace((prev: any) => {
+          if (!prev) return prev;
+          const exists = (prev.guests || []).some(
+            (g: any) => (g.user_id || g.user?.id) === guestUserId
+          );
+          if (exists) return prev;
+          const nextGuests = [...(prev.guests || []), removedGuest];
+          return {
+            ...prev,
+            guests: nextGuests,
+            guestCount: nextGuests.length,
+          };
+        });
+      }
+      void fetchWorkspace();
+    };
+
+    setActionGuestId(guestUserId);
+    setWorkspace((prev: any) => {
+      if (!prev) return prev;
+      const nextGuests = (prev.guests || []).filter(
+        (g: any) => (g.user_id || g.user?.id) !== guestUserId
+      );
+      return {
+        ...prev,
+        guests: nextGuests,
+        guestCount: nextGuests.length,
+      };
+    });
 
     try {
-      setActionGuestId(guestUserId);
       const res = await apiClient(`/workspaces/${workspaceId}/guests/${guestUserId}`, {
         method: 'DELETE',
       });
-      if (res.success) {
+      if (res.success !== false) {
         await fetchWorkspace();
+      } else {
+        restoreGuest();
+        void alertDialog({
+          title: 'Không thể xóa khách',
+          message: res.message || 'Không thể xóa khách',
+          variant: 'error',
+        });
       }
     } catch (err: any) {
-      void alertDialog({ message: err?.message || 'Không thể xóa khách', variant: 'error' });
+      restoreGuest();
+      void alertDialog({
+        title: 'Không thể xóa khách',
+        message: err?.message || 'Không thể xóa khách',
+        variant: 'error',
+      });
     } finally {
       setActionGuestId(null);
     }

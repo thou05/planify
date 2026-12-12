@@ -9,6 +9,9 @@ import { apiClient } from '@/lib/api-client';
 import {
   canManageBoard,
   canEditBoardContent,
+  canManageBoardMembers,
+  canViewShareModal,
+  canComment,
   BoardPermissionContext,
   EditorJoinMode,
   canClaimEditor,
@@ -235,7 +238,7 @@ export default function BoardDetailPage({
   }, [isVisibilityMenuOpen, isBoardMenuOpen, isAiMenuOpen]);
 
   const isBoardMember = Boolean(
-    board?.isBoardMember ||
+    board?.isBoardMember ??
       board?.members?.some((m: any) => (m.user_id && m.user_id === user?.id) || (m.user?.id && m.user?.id === user?.id))
   );
 
@@ -251,7 +254,7 @@ export default function BoardDetailPage({
   );
 
   const isWorkspaceMember = Boolean(
-    board?.isWorkspaceMember ||
+    board?.isWorkspaceMember ??
       (user?.id &&
         workspaceMembers.some(
           (wm: any) =>
@@ -261,8 +264,12 @@ export default function BoardDetailPage({
   );
 
   const isGuest = Boolean(
-    board?.isGuest ||
-      (board && !board?.isWorkspaceOwner && !isWorkspaceAdmin && !board?.isWorkspaceMember && board?.currentUserBoardRole !== 'ADMIN')
+    board?.isGuest ??
+      (board && !board?.isWorkspaceOwner && !isWorkspaceAdmin && !isWorkspaceMember && board?.currentUserBoardRole !== 'ADMIN')
+  );
+
+  const isPublicNonMember = Boolean(
+    board?.isPublicNonMember ?? (!isBoardMember && !isWorkspaceMember && !isWorkspaceAdmin && !board?.isWorkspaceOwner)
   );
 
   // Người dùng ở chế độ chỉ xem (VIEWER) hoặc không tham gia vào bảng (không phải board member & không phải workspace admin/owner)
@@ -277,11 +284,17 @@ export default function BoardDetailPage({
     boardRole: board?.currentUserBoardRole || null,
     isWorkspaceOwner: Boolean(board?.isWorkspaceOwner),
     isWorkspaceAdmin,
+    isBoardMember,
+    isGuest,
+    isPublicNonMember,
     canEdit: board?.canEdit,
+    canManageBoard: board?.canManageBoard,
     canManageMembers: board?.canManageMembers,
     canInviteMembers: board?.canInviteMembers,
     canDelete: board?.canDelete,
     canChangeVisibility: board?.canChangeVisibility,
+    canClaimEditor: board?.canClaimEditor,
+    isArchived: Boolean(board?.is_archived),
     editor_join_mode: (board?.editor_join_mode as EditorJoinMode) || editorJoinMode,
   };
 
@@ -337,14 +350,34 @@ export default function BoardDetailPage({
   };
 
   const canEditBoard = !board?.is_archived && (isWorkspaceAdmin || (!isViewer && canEditBoardContent(boardPermCtx)));
+  const canManageBoardSettings = !board?.is_archived && canManageBoard(boardPermCtx);
+  const canShareOrInvite = canViewShareModal(boardPermCtx);
+  const canManageMembers = isWorkspaceAdmin || canManageBoardMembers(boardPermCtx);
+  const canCommentOnBoard = !board?.is_archived && canComment(boardPermCtx);
 
   const canChangeVisibility = Boolean(
-    board?.canChangeVisibility ||
-      isWorkspaceAdmin ||
-      board?.isWorkspaceOwner ||
-      canManageBoard(boardPermCtx) ||
-      Boolean(board?.canManageMembers)
+    !board?.is_archived &&
+      (board?.canChangeVisibility ||
+        isWorkspaceAdmin ||
+        board?.isWorkspaceOwner ||
+        canManageBoard(boardPermCtx) ||
+        Boolean(board?.canManageMembers))
   );
+
+  const hasAnyBoardMenuAction = Boolean(
+    !isPublicNonMember ||
+      canManageBoardSettings ||
+      (!isGuest && isWorkspaceMember) ||
+      canEditBoard ||
+      canShareOrInvite ||
+      (board?.canDelete && !isGuest) ||
+      (isBoardMember && !board?.canDelete)
+  );
+
+  const canEditBoardRef = useRef(canEditBoard);
+  useEffect(() => {
+    canEditBoardRef.current = canEditBoard;
+  }, [canEditBoard]);
 
   const [confirmingVisibility, setConfirmingVisibility] = useState<'WORKSPACE' | 'PRIVATE' | 'PUBLIC' | null>(null);
 
@@ -589,9 +622,8 @@ export default function BoardDetailPage({
     if (user?.id) {
       const me: PresenceUser = {
         id: user.id,
-        name: user.name || user.email || 'Thành viên',
+        name: user.name || 'Thành viên',
         avatar: user.avatar || null,
-        email: user.email || null,
         isGuest: Boolean(isGuest),
         online_at: new Date().toISOString(),
       };
@@ -921,7 +953,16 @@ export default function BoardDetailPage({
           Boolean(res.data.hasPendingEditorRequest ?? res.data.has_pending_editor_request ?? false)
         );
         if (res.data.workspace_id) {
-          if (lastFetchedWorkspaceIdRef.current !== res.data.workspace_id || workspaceMembers.length === 0) {
+          const shouldFetchWorkspace = Boolean(
+            !res.data.isGuest &&
+              (res.data.canInviteMembers ||
+                res.data.canManageMembers ||
+                res.data.isWorkspaceMember)
+          );
+          if (
+            shouldFetchWorkspace &&
+            (lastFetchedWorkspaceIdRef.current !== res.data.workspace_id || workspaceMembers.length === 0)
+          ) {
             lastFetchedWorkspaceIdRef.current = res.data.workspace_id;
             fetchWorkspaceData(res.data.workspace_id);
           }
@@ -949,6 +990,85 @@ export default function BoardDetailPage({
   };
 
   reconcileDragRef.current = () => { void fetchBoard(true); };
+
+  const handleMemberAdded = (newMember: any) => {
+    const newUserId = newMember?.user_id || newMember?.user?.id;
+    if (!newUserId) return;
+    boardReadVersion.current += 1;
+    setBoard((prev: any) => {
+      if (!prev) return prev;
+      const currentMembers = prev.members || [];
+      const exists = currentMembers.some(
+        (m: any) => (m.user_id || m.user?.id) === newUserId
+      );
+      const nextMembers = exists
+        ? currentMembers.map((m: any) =>
+            (m.user_id || m.user?.id) === newUserId ? { ...m, ...newMember } : m
+          )
+        : [...currentMembers, newMember];
+      return {
+        ...prev,
+        members: nextMembers,
+      };
+    });
+  };
+
+  const handleMemberRemoved = (removedUserId: string) => {
+    if (!removedUserId) return;
+    boardReadVersion.current += 1;
+    setBoard((prev: any) => {
+      if (!prev) return prev;
+      const removedMemberIds = new Set(
+        (prev.members || [])
+          .filter((m: any) => (m.user_id || m.user?.id) === removedUserId)
+          .map((m: any) => m.id)
+          .filter(Boolean)
+      );
+      const nextMembers = (prev.members || []).filter(
+        (m: any) => (m.user_id || m.user?.id) !== removedUserId
+      );
+      const nextLists = (prev.lists || []).map((list: any) => ({
+        ...list,
+        cards: (list.cards || []).map((card: any) => {
+          if (!Array.isArray(card.card_assignees) || card.card_assignees.length === 0) {
+            return card;
+          }
+          const nextAssignees = card.card_assignees.filter((ca: any) => {
+            const assigneeUserId =
+              ca?.user_id || ca?.user?.id || ca?.board_member?.user_id || ca?.board_member?.user?.id;
+            if (assigneeUserId === removedUserId) return false;
+            if (ca?.board_member_id && removedMemberIds.has(ca.board_member_id)) return false;
+            return true;
+          });
+          return nextAssignees.length === card.card_assignees.length
+            ? card
+            : { ...card, card_assignees: nextAssignees };
+        }),
+      }));
+      return {
+        ...prev,
+        members: nextMembers,
+        lists: nextLists,
+      };
+    });
+  };
+
+  const handleMemberRoleUpdated = (
+    targetUserId: string,
+    newRole: 'ADMIN' | 'EDITOR' | 'VIEWER'
+  ) => {
+    if (!targetUserId) return;
+    boardReadVersion.current += 1;
+    setBoard((prev: any) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        members: (prev.members || []).map((m: any) =>
+          (m.user_id || m.user?.id) === targetUserId ? { ...m, role: newRole } : m
+        ),
+      };
+    });
+  };
 
   const fetchWorkspaceData = async (workspaceId: string) => {
     try {
@@ -1006,9 +1126,17 @@ export default function BoardDetailPage({
 
   useEffect(() => {
     setBoard(null);
+    setBoardButtons([]);
     fetchBoard();
-    fetchBoardButtons();
   }, [boardId]);
+
+  useEffect(() => {
+    if (board?.id && canEditBoard) {
+      fetchBoardButtons();
+    } else {
+      setBoardButtons([]);
+    }
+  }, [board?.id, canEditBoard]);
 
   // Realtime Dynamic Favicon & Browser Tab Title
   useEffect(() => {
@@ -1115,9 +1243,8 @@ export default function BoardDetailPage({
       if (currentU?.id) {
         return {
           id: currentU.id,
-          name: currentU.name || currentU.email || 'Thành viên',
+          name: currentU.name || 'Thành viên',
           avatar: currentU.avatar || null,
-          email: currentU.email || null,
           isGuest: Boolean(isGuest),
           online_at: new Date().toISOString(),
         };
@@ -1127,7 +1254,6 @@ export default function BoardDetailPage({
         id: g.id,
         name: g.name,
         avatar: null,
-        email: null,
         isGuest: true,
         online_at: new Date().toISOString(),
       };
@@ -1147,7 +1273,7 @@ export default function BoardDetailPage({
       Object.values(state).forEach((presences: any) => {
         if (Array.isArray(presences)) {
           presences.forEach((p: any) => {
-            const uid = p.user_id || p.id;
+            const uid = p.id || p.user_id;
             if (uid) {
               onlineIds.add(uid);
               if (!onlineUsers.some((u) => u.id === uid)) {
@@ -1155,7 +1281,6 @@ export default function BoardDetailPage({
                   id: uid,
                   name: p.name || (p.isGuest ? 'Khách (Guest)' : 'Thành viên'),
                   avatar: p.avatar,
-                  email: p.email,
                   isGuest: Boolean(p.isGuest),
                   color: p.color,
                   online_at: p.online_at,
@@ -1183,10 +1308,9 @@ export default function BoardDetailPage({
       const me = getCurrentParticipant();
       try {
         await channel.track({
-          user_id: me.id,
+          id: me.id,
           name: me.name,
           avatar: me.avatar,
-          email: me.email,
           isGuest: me.isGuest,
           online_at: me.online_at,
         });
@@ -1194,11 +1318,12 @@ export default function BoardDetailPage({
           type: 'broadcast',
           event: 'USER_PRESENCE_JOIN',
           payload: {
+            id: me.id,
             user_id: me.id,
             name: me.name,
             avatar: me.avatar,
-            email: me.email,
             isGuest: me.isGuest,
+            online_at: me.online_at,
           },
         });
       } catch (err) {
@@ -1217,49 +1342,52 @@ export default function BoardDetailPage({
         handleSyncPresence();
       })
       .on('broadcast', { event: 'USER_PRESENCE_JOIN' }, ({ payload }) => {
-        if (!payload?.user_id) return;
-        setActiveUserIds((prev) => new Set([...prev, payload.user_id]));
+        const uid = payload?.user_id || payload?.id;
+        if (!uid) return;
+        setActiveUserIds((prev) => new Set([...prev, uid]));
         setActiveUsersList((prev) => {
-          if (prev.some((u) => u.id === payload.user_id)) return prev;
+          if (prev.some((u) => u.id === uid)) return prev;
           return [
             ...prev,
             {
-              id: payload.user_id,
+              id: uid,
               name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
               avatar: payload.avatar,
-              email: payload.email,
               isGuest: Boolean(payload.isGuest),
+              online_at: payload.online_at,
             },
           ];
         });
         const me = getCurrentParticipant();
-        if (me.id && payload.user_id !== me.id) {
+        if (me.id && uid !== me.id) {
           channel.send({
             type: 'broadcast',
             event: 'USER_PRESENCE_PONG',
             payload: {
+              id: me.id,
               user_id: me.id,
               name: me.name,
               avatar: me.avatar,
-              email: me.email,
               isGuest: me.isGuest,
+              online_at: me.online_at,
             },
           });
         }
       })
       .on('broadcast', { event: 'USER_PRESENCE_PONG' }, ({ payload }) => {
-        if (!payload?.user_id) return;
-        setActiveUserIds((prev) => new Set([...prev, payload.user_id]));
+        const uid = payload?.user_id || payload?.id;
+        if (!uid) return;
+        setActiveUserIds((prev) => new Set([...prev, uid]));
         setActiveUsersList((prev) => {
-          if (prev.some((u) => u.id === payload.user_id)) return prev;
+          if (prev.some((u) => u.id === uid)) return prev;
           return [
             ...prev,
             {
-              id: payload.user_id,
+              id: uid,
               name: payload.name || (payload.isGuest ? 'Khách (Guest)' : 'Thành viên'),
               avatar: payload.avatar,
-              email: payload.email,
               isGuest: Boolean(payload.isGuest),
+              online_at: payload.online_at,
             },
           ];
         });
@@ -1431,11 +1559,32 @@ export default function BoardDetailPage({
       .on('broadcast', { event: 'BOARD_UPDATED' }, () => fetchBoard(true))
       .on('broadcast', { event: 'BOARD_REFRESH' }, () => fetchBoard(true))
       .on('broadcast', { event: 'AUTOMATION_EXECUTED' }, () => fetchBoard(true))
-      .on('broadcast', { event: 'AUTOMATION_CREATED' }, () => fetchBoardButtons())
-      .on('broadcast', { event: 'AUTOMATION_UPDATED' }, () => fetchBoardButtons())
-      .on('broadcast', { event: 'AUTOMATION_DELETED' }, () => fetchBoardButtons())
+      .on('broadcast', { event: 'AUTOMATION_CREATED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
+      .on('broadcast', { event: 'AUTOMATION_UPDATED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
+      .on('broadcast', { event: 'AUTOMATION_DELETED' }, () => { if (canEditBoardRef.current) fetchBoardButtons(); })
       .on('broadcast', { event: 'BOARD_MEMBERS_CHANGED' }, ({ payload }) => {
         const currentU = userRef.current;
+        if (payload?.senderId && currentU?.id && payload.senderId === currentU.id) return;
+
+        if (payload?.action === 'REMOVED' && payload?.targetUserId) {
+          if (currentU?.id && payload.targetUserId === currentU.id) {
+            setIsShareOpen(false);
+            void fetchBoard(true);
+            return;
+          }
+          handleMemberRemoved(payload.targetUserId);
+          void fetchBoard(true);
+          return;
+        }
+
+        if (payload?.action === 'ROLE_UPDATED' && payload?.targetUserId && payload?.role) {
+          if (payload.targetUserId !== currentU?.id) {
+            handleMemberRoleUpdated(payload.targetUserId, payload.role);
+            void fetchBoard(true);
+            return;
+          }
+        }
+
         if (payload?.targetUserId && currentU?.id && payload.targetUserId === currentU.id) {
           if (payload.role === 'EDITOR' || payload.role === 'ADMIN') {
             setBoard((prev: any) => ({
@@ -1540,11 +1689,12 @@ export default function BoardDetailPage({
           type: 'broadcast',
           event: 'USER_PRESENCE_PONG',
           payload: {
+            id: me.id,
             user_id: me.id,
             name: me.name,
             avatar: me.avatar,
-            email: me.email,
             isGuest: me.isGuest,
+            online_at: me.online_at,
           },
         });
       }
@@ -1579,16 +1729,22 @@ export default function BoardDetailPage({
   // Tự động kích hoạt track presence ngay khi dữ liệu user sẵn sàng (khi đăng nhập xong hoặc token verify xong)
   useEffect(() => {
     if (realtimeChannelRef.current) {
+      const guest = !user?.id ? getGuestSessionUser() : null;
       const me = user?.id
         ? {
-            user_id: user.id,
-            name: user.name || user.email || 'Thành viên',
+            id: user.id,
+            name: user.name || 'Thành viên',
             avatar: user.avatar || null,
-            email: user.email || null,
             isGuest: Boolean(isGuest),
             online_at: new Date().toISOString(),
           }
-        : getGuestSessionUser();
+        : {
+            id: guest!.id,
+            name: guest!.name,
+            avatar: null,
+            isGuest: true,
+            online_at: new Date().toISOString(),
+          };
 
       realtimeChannelRef.current
         .track(me)
@@ -1596,7 +1752,7 @@ export default function BoardDetailPage({
           realtimeChannelRef.current?.send({
             type: 'broadcast',
             event: 'USER_PRESENCE_JOIN',
-            payload: me,
+            payload: { ...me, user_id: me.id },
           });
         })
         .catch(() => {});
@@ -2327,7 +2483,7 @@ export default function BoardDetailPage({
 
             <div className="flex items-center gap-2 min-w-0">
               {/* Quick Board Icon / Favicon Button */}
-              {canEditBoard && !board?.is_archived ? (
+              {canManageBoardSettings ? (
                 <button
                   type="button"
                   onClick={() => setIsAppearanceOpen(true)}
@@ -2392,43 +2548,159 @@ export default function BoardDetailPage({
               )}
 
               {/* Favorite Star Button */}
-              <button
-                onClick={handleToggleFavorite}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-slate-400 dark:text-slate-500 hover:text-amber-500"
-                title={board?.is_favorite ? 'Bỏ gắn sao' : 'Gắn sao yêu thích'}
-              >
-                <Star
-                  className={`w-3.5 h-3.5 transition-transform active:scale-125 ${board?.is_favorite ? 'text-amber-500 fill-amber-500' : ''
-                    }`}
-                />
-              </button>
-
-              {/* Interactive Visibility Dropdown */}
-              <div className="relative shrink-0" ref={visibilityMenuRef}>
+              {canEditBoard && (
                 <button
-                  type="button"
-                  disabled={isUpdatingVisibility || !canChangeVisibility}
-                  onClick={() => {
-                    if (canChangeVisibility) {
-                      setIsVisibilityMenuOpen(!isVisibilityMenuOpen);
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-all ${
-                    canChangeVisibility
-                      ? 'cursor-pointer hover:shadow-2xs active:scale-95'
-                      : 'cursor-default opacity-85'
-                  } ${
+                  onClick={handleToggleFavorite}
+                  className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-slate-400 dark:text-slate-500 hover:text-amber-500"
+                  title={board?.is_favorite ? 'Bỏ gắn sao' : 'Gắn sao yêu thích'}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 transition-transform active:scale-125 ${board?.is_favorite ? 'text-amber-500 fill-amber-500' : ''
+                      }`}
+                  />
+                </button>
+              )}
+
+              {/* Visibility Badge / Interactive Dropdown */}
+              {canChangeVisibility ? (
+                <div className="relative shrink-0" ref={visibilityMenuRef}>
+                  <button
+                    type="button"
+                    disabled={isUpdatingVisibility}
+                    onClick={() => setIsVisibilityMenuOpen(!isVisibilityMenuOpen)}
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-all cursor-pointer hover:shadow-2xs active:scale-95 ${
+                      board?.visibility === 'PRIVATE'
+                        ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100/70 dark:hover:bg-rose-900/60'
+                        : board?.visibility === 'PUBLIC'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/60'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
+                    title="Nhấp để thay đổi quyền hiển thị Bảng"
+                  >
+                    {board?.visibility === 'PRIVATE' ? (
+                      <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
+                    ) : board?.visibility === 'PUBLIC' ? (
+                      <Globe className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <Users className="w-3 h-3 text-slate-600 dark:text-slate-400 shrink-0" />
+                    )}
+                    <span>
+                      {board?.visibility === 'PRIVATE'
+                        ? 'Riêng tư'
+                        : board?.visibility === 'PUBLIC'
+                        ? 'Công khai'
+                        : 'Không gian'}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform text-slate-400 shrink-0 ${
+                        isVisibilityMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {/* Dropdown Popover */}
+                  {isVisibilityMenuOpen && (
+                    <div className="absolute left-0 mt-1.5 w-72 bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-slate-200 dark:border-slate-800 p-2 z-30 animate-in fade-in zoom-in-95">
+                      <div className="px-2 py-1.5 border-b border-slate-100 dark:border-slate-800 mb-1">
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                          Quyền hiển thị Bảng
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Ai có thể tìm thấy và truy cập Bảng này
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        {/* WORKSPACE */}
+                        <button
+                          type="button"
+                          onClick={() => handleRequestUpdateVisibility('WORKSPACE')}
+                          className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
+                            board.visibility === 'WORKSPACE'
+                              ? 'bg-slate-100/90 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold ring-1 ring-slate-300 dark:ring-slate-700'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
+                          }`}
+                        >
+                          <div className="w-6 h-6 rounded-md bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 mt-0.5 text-slate-600 dark:text-slate-300">
+                            <Users className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs">Không gian làm việc</span>
+                              {board.visibility === 'WORKSPACE' && (
+                                <Check className="w-3.5 h-3.5 text-slate-700 dark:text-slate-200" />
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
+                              Mọi thành viên trong Workspace đều có thể xem và làm việc trên bảng này.
+                            </p>
+                          </div>
+                        </button>
+
+                        {/* PRIVATE */}
+                        <button
+                          type="button"
+                          onClick={() => handleRequestUpdateVisibility('PRIVATE')}
+                          className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
+                            board.visibility === 'PRIVATE'
+                              ? 'bg-rose-50/90 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 font-semibold ring-1 ring-rose-300 dark:ring-rose-800'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
+                          }`}
+                        >
+                          <div className="w-6 h-6 rounded-md bg-rose-100 dark:bg-rose-950/60 flex items-center justify-center shrink-0 mt-0.5 text-rose-600 dark:text-rose-400">
+                            <Lock className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs">Riêng tư (Private)</span>
+                              {board.visibility === 'PRIVATE' && (
+                                <Check className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
+                              Chỉ những thành viên được mời trực tiếp vào Bảng mới có quyền truy cập.
+                            </p>
+                          </div>
+                        </button>
+
+                        {/* PUBLIC */}
+                        <button
+                          type="button"
+                          onClick={() => handleRequestUpdateVisibility('PUBLIC')}
+                          className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
+                            board.visibility === 'PUBLIC'
+                              ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-semibold ring-1 ring-emerald-300 dark:ring-emerald-800'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
+                          }`}
+                        >
+                          <div className="w-6 h-6 rounded-md bg-emerald-100 dark:bg-emerald-950/60 flex items-center justify-center shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400">
+                            <Globe className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs">Công khai (Public)</span>
+                              {board.visibility === 'PUBLIC' && (
+                                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
+                              Bất kỳ ai có đường link đều có thể xem bảng này (chỉ xem đối với người ngoài).
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 cursor-default ${
                     board?.visibility === 'PRIVATE'
-                      ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100/70 dark:hover:bg-rose-900/60'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                       : board?.visibility === 'PUBLIC'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/60'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                   }`}
-                  title={
-                    canChangeVisibility
-                      ? 'Nhấp để thay đổi quyền hiển thị Bảng'
-                      : 'Quyền hiển thị Bảng (Chỉ Quản trị viên Board hoặc Quản trị viên / Chủ sở hữu Workspace mới có quyền đổi)'
-                  }
                 >
                   {board?.visibility === 'PRIVATE' ? (
                     <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -2444,109 +2716,8 @@ export default function BoardDetailPage({
                       ? 'Công khai'
                       : 'Không gian'}
                   </span>
-                  {canChangeVisibility && (
-                    <ChevronDown
-                      className={`w-3 h-3 transition-transform text-slate-400 shrink-0 ${
-                        isVisibilityMenuOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  )}
-                </button>
-
-                {/* Dropdown Popover */}
-                {isVisibilityMenuOpen && canChangeVisibility && (
-                  <div className="absolute left-0 mt-1.5 w-72 bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-slate-200 dark:border-slate-800 p-2 z-30 animate-in fade-in zoom-in-95">
-                    <div className="px-2 py-1.5 border-b border-slate-100 dark:border-slate-800 mb-1">
-                      <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Quyền hiển thị Bảng
-                      </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Ai có thể tìm thấy và truy cập Bảng này
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      {/* WORKSPACE */}
-                      <button
-                        type="button"
-                        onClick={() => handleRequestUpdateVisibility('WORKSPACE')}
-                        className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
-                          board.visibility === 'WORKSPACE'
-                            ? 'bg-slate-100/90 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold ring-1 ring-slate-300 dark:ring-slate-700'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
-                        }`}
-                      >
-                        <div className="w-6 h-6 rounded-md bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 mt-0.5 text-slate-600 dark:text-slate-300">
-                          <Users className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs">Không gian làm việc</span>
-                            {board.visibility === 'WORKSPACE' && (
-                              <Check className="w-3.5 h-3.5 text-slate-700 dark:text-slate-200" />
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
-                            Mọi thành viên trong Workspace đều có thể xem và làm việc trên bảng này.
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* PRIVATE */}
-                      <button
-                        type="button"
-                        onClick={() => handleRequestUpdateVisibility('PRIVATE')}
-                        className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
-                          board.visibility === 'PRIVATE'
-                            ? 'bg-rose-50/90 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 font-semibold ring-1 ring-rose-300 dark:ring-rose-800'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
-                        }`}
-                      >
-                        <div className="w-6 h-6 rounded-md bg-rose-100 dark:bg-rose-950/60 flex items-center justify-center shrink-0 mt-0.5 text-rose-600 dark:text-rose-400">
-                          <Lock className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs">Riêng tư (Private)</span>
-                            {board.visibility === 'PRIVATE' && (
-                              <Check className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
-                            Chỉ những thành viên được mời trực tiếp vào Bảng mới có quyền truy cập.
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* PUBLIC */}
-                      <button
-                        type="button"
-                        onClick={() => handleRequestUpdateVisibility('PUBLIC')}
-                        className={`w-full text-left p-2 rounded-md transition-colors flex items-start gap-2.5 cursor-pointer ${
-                          board.visibility === 'PUBLIC'
-                            ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-semibold ring-1 ring-emerald-300 dark:ring-emerald-800'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300 font-medium'
-                        }`}
-                      >
-                        <div className="w-6 h-6 rounded-md bg-emerald-100 dark:bg-emerald-950/60 flex items-center justify-center shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400">
-                          <Globe className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs">Công khai (Public)</span>
-                            {board.visibility === 'PUBLIC' && (
-                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-normal leading-tight mt-0.5">
-                            Bất kỳ ai có đường link đều có thể xem bảng này (chỉ xem đối với người ngoài).
-                          </p>
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                </span>
+              )}
             </div>
 
             {/* View Switcher Dropdown */}
@@ -2557,28 +2728,30 @@ export default function BoardDetailPage({
             />
 
             {/* Standalone Analytics Button */}
-            <button
-              type="button"
-              onClick={() => setActiveView(activeView === 'analytics' ? 'kanban' : 'analytics')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer shrink-0 border ${
-                activeView === 'analytics'
-                  ? 'shadow-2xs'
-                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700'
-              }`}
-              style={
-                activeView === 'analytics'
-                  ? {
-                      backgroundColor: 'var(--color-primary)',
-                      color: 'var(--color-primary-contrast, #ffffff)',
-                      borderColor: 'var(--color-primary-dark)',
-                    }
-                  : undefined
-              }
-              title="Xem thống kê và phân tích bảng"
-            >
-              <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-              <span>Thống kê</span>
-            </button>
+            {!isPublicNonMember && (
+              <button
+                type="button"
+                onClick={() => setActiveView(activeView === 'analytics' ? 'kanban' : 'analytics')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer shrink-0 border ${
+                  activeView === 'analytics'
+                    ? 'shadow-2xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700'
+                }`}
+                style={
+                  activeView === 'analytics'
+                    ? {
+                        backgroundColor: 'var(--color-primary)',
+                        color: 'var(--color-primary-contrast, #ffffff)',
+                        borderColor: 'var(--color-primary-dark)',
+                      }
+                    : undefined
+                }
+                title="Xem thống kê và phân tích bảng"
+              >
+                <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                <span>Thống kê</span>
+              </button>
+            )}
           </div>
 
           {/* Right Header Actions */}
@@ -2617,57 +2790,59 @@ export default function BoardDetailPage({
             </button>
 
             {/* AI tools */}
-            <div className="relative" ref={aiMenuRef}>
-              <button
-                type="button"
-                onClick={() => setIsAiMenuOpen(!isAiMenuOpen)}
-                className="h-7 px-2.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition-colors cursor-pointer border bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 aria-expanded:bg-slate-100 dark:aria-expanded:bg-slate-700 aria-expanded:text-slate-900 dark:aria-expanded:text-white"
-                title="Mở công cụ AI"
-                aria-expanded={isAiMenuOpen}
-                aria-controls="board-ai-tools"
-              >
-                <Bot className="w-3.5 h-3.5" />
-                <span>AI</span>
-                <ChevronDown className="w-3 h-3" />
-              </button>
-              {isAiMenuOpen && (
-                <div id="board-ai-tools" className="absolute right-0 top-full mt-1.5 w-64 p-1 bg-white dark:bg-slate-900 rounded-lg shadow-md border border-slate-200 dark:border-slate-800 space-y-0.5 text-xs select-none z-30">
-                  <button
-                    onClick={() => {
-                      setIsAiMenuOpen(false);
-                      setIsCopilotOpen(true);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <Bot className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>AI Copilot (Hỏi đáp)</span>
-                  </button>
+            {canEditBoard && (
+              <div className="relative" ref={aiMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsAiMenuOpen(!isAiMenuOpen)}
+                  className="h-7 px-2.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition-colors cursor-pointer border bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 aria-expanded:bg-slate-100 dark:aria-expanded:bg-slate-700 aria-expanded:text-slate-900 dark:aria-expanded:text-white"
+                  title="Mở công cụ AI"
+                  aria-expanded={isAiMenuOpen}
+                  aria-controls="board-ai-tools"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>AI</span>
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+                {isAiMenuOpen && (
+                  <div id="board-ai-tools" className="absolute right-0 top-full mt-1.5 w-64 p-1 bg-white dark:bg-slate-900 rounded-lg shadow-md border border-slate-200 dark:border-slate-800 space-y-0.5 text-xs select-none z-30">
+                    <button
+                      onClick={() => {
+                        setIsAiMenuOpen(false);
+                        setIsCopilotOpen(true);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Bot className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>AI Copilot (Hỏi đáp)</span>
+                    </button>
 
-                  <button
-                    onClick={() => {
-                      setIsAiMenuOpen(false);
-                      setIsRiskScannerOpen(true);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>AI Quét rủi ro & Điểm nghẽn</span>
-                  </button>
+                    <button
+                      onClick={() => {
+                        setIsAiMenuOpen(false);
+                        setIsRiskScannerOpen(true);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>AI Quét rủi ro & Điểm nghẽn</span>
+                    </button>
 
-                  <button
-                    onClick={() => {
-                      setIsAiMenuOpen(false);
-                      setIsAiStandupOpen(true);
-                      if (!aiStandupData) handleGenerateDailyStandup();
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>AI Daily Standup</span>
-                  </button>
-                </div>
-              )}
-            </div>
+                    <button
+                      onClick={() => {
+                        setIsAiMenuOpen(false);
+                        setIsAiStandupOpen(true);
+                        if (!aiStandupData) handleGenerateDailyStandup();
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>AI Daily Standup</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Filter / Result count badge */}
             {activeFilterCount > 0 && (
@@ -2685,7 +2860,7 @@ export default function BoardDetailPage({
             )}
 
             {/* Active Board Buttons */}
-            {boardButtons.map((btn) => (
+            {canEditBoard && boardButtons.map((btn) => (
               <button
                 key={btn.id}
                 type="button"
@@ -2704,7 +2879,7 @@ export default function BoardDetailPage({
             ))}
 
             {/* Automation Button */}
-            {canEditBoard && (
+            {canManageBoardSettings && (
               <button
                 type="button"
                 onClick={() => setIsAutomationModalOpen(true)}
@@ -2716,222 +2891,234 @@ export default function BoardDetailPage({
               </button>
             )}
 
-            <div className="hidden sm:block h-4 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
+            {(!isPublicNonMember || canShareOrInvite || hasAnyBoardMenuAction) && (
+              <div className="hidden sm:block h-4 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
+            )}
 
             {/* Google Docs-Style Live Presence Bar (Avatars for active members and guests) */}
-            <LivePresenceBar
-              activeUsers={activeUsersList}
-              currentUserId={user?.id}
-              onOpenShareModal={() => setIsShareOpen(true)}
-            />
+            {!isPublicNonMember && (
+              <LivePresenceBar
+                activeUsers={activeUsersList}
+                currentUserId={user?.id}
+                onOpenShareModal={canShareOrInvite ? () => setIsShareOpen(true) : undefined}
+              />
+            )}
 
             {/* Share Button */}
-            <button
-              onClick={() => setIsShareOpen(true)}
-              className="px-2.5 py-1 btn-secondary text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-              <span className="hidden sm:inline">Chia sẻ</span>
-            </button>
+            {canShareOrInvite && (
+              <button
+                onClick={() => setIsShareOpen(true)}
+                className="px-2.5 py-1 btn-secondary text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                <span className="hidden sm:inline">Chia sẻ</span>
+              </button>
+            )}
 
             {/* Board Settings & Options Dropdown Menu */}
-            <div className="relative" ref={boardMenuRef}>
-              <button
-                type="button"
-                onClick={() => setIsBoardMenuOpen(!isBoardMenuOpen)}
-                className="h-7 w-7 flex items-center justify-center rounded-md bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer border border-slate-200 dark:border-slate-700 aria-expanded:bg-slate-100 dark:aria-expanded:bg-slate-700 aria-expanded:text-slate-900 dark:aria-expanded:text-white"
-                title="Tùy chọn Bảng"
-                aria-expanded={isBoardMenuOpen}
-                aria-controls="board-options-panel"
-              >
-                <MoreHorizontal className="w-4 h-4" />
-              </button>
+            {hasAnyBoardMenuAction && (
+              <div className="relative" ref={boardMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsBoardMenuOpen(!isBoardMenuOpen)}
+                  className="h-7 w-7 flex items-center justify-center rounded-md bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer border border-slate-200 dark:border-slate-700 aria-expanded:bg-slate-100 dark:aria-expanded:bg-slate-700 aria-expanded:text-slate-900 dark:aria-expanded:text-white"
+                  title="Tùy chọn Bảng"
+                  aria-expanded={isBoardMenuOpen}
+                  aria-controls="board-options-panel"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
 
-              {isBoardMenuOpen && (
-                <div id="board-options-panel" className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-24px)] bg-white dark:bg-slate-900 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 text-xs select-none z-30 overflow-hidden">
-                  <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 font-semibold text-slate-900 dark:text-white">
-                    Tùy chọn bảng
-                  </div>
-                  <div className="max-h-[calc(100dvh-11rem)] overflow-y-auto overscroll-contain p-1 space-y-0.5">
-                    <button
-                      onClick={() => {
-                        setIsBoardMenuOpen(false);
-                        setIsBoardActivityOpen(true);
-                        fetchBoardActivities();
-                      }}
-                      className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                    >
-                      <History className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                      <span>Lịch sử hoạt động Bảng</span>
-                    </button>
-
-                    {canEditBoard && (
-                      <button
-                        onClick={() => {
-                          setIsBoardMenuOpen(false);
-                          setIsAutomationModalOpen(true);
-                        }}
-                        className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                      >
-                        <Zap className="w-3.5 h-3.5 shrink-0 text-amber-500 fill-amber-500" />
-                        <span>Tự động hóa (Automation)</span>
-                      </button>
-                    )}
-
-                    {canEditBoard && (
-                      <button
-                        onClick={() => {
-                          setIsBoardMenuOpen(false);
-                          setIsCustomFieldsModalOpen(true);
-                        }}
-                        className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                      >
-                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                        <span>Trường tùy chỉnh (Custom Fields)</span>
-                      </button>
-                    )}
-
-                    {canEditBoard && !board?.is_archived && (
-                      <>
+                {isBoardMenuOpen && (
+                  <div id="board-options-panel" className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-24px)] bg-white dark:bg-slate-900 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 text-xs select-none z-30 overflow-hidden">
+                    <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 font-semibold text-slate-900 dark:text-white">
+                      Tùy chọn bảng
+                    </div>
+                    <div className="max-h-[calc(100dvh-11rem)] overflow-y-auto overscroll-contain p-1 space-y-0.5">
+                      {!isPublicNonMember && (
                         <button
                           onClick={() => {
                             setIsBoardMenuOpen(false);
-                            setIsAppearanceOpen(true);
+                            setIsBoardActivityOpen(true);
+                            fetchBoardActivities();
                           }}
                           className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
                         >
-                          <Palette className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                          <span>Đổi hình nền & Biểu tượng</span>
+                          <History className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>Lịch sử hoạt động Bảng</span>
                         </button>
+                      )}
 
-                        <button
-                          onClick={() => {
-                            setIsBoardMenuOpen(false);
-                            setIsEditOpen(true);
-                          }}
-                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                          <span>Chỉnh sửa thông tin Bảng</span>
-                        </button>
-                      </>
-                    )}
-
-                    <button
-                      onClick={() => {
-                        setIsBoardMenuOpen(false);
-                        setIsCopyOpen(true);
-                      }}
-                      className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                    >
-                      <Copy className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                      <span>Nhân bản Bảng (Copy)</span>
-                    </button>
-
-                    {!isGuest && (
-                      <button
-                        onClick={() => {
-                          setIsBoardMenuOpen(false);
-                          setIsSaveAsTemplateOpen(true);
-                        }}
-                        className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                      >
-                        <LayoutTemplate className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                        <span>Lưu thành Mẫu (Template)</span>
-                      </button>
-                    )}
-
-                    {canEditBoard && (
-                      <button
-                        onClick={() => {
-                          setIsBoardMenuOpen(false);
-                          setIsImportModalOpen(true);
-                        }}
-                        className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                      >
-                        <Upload className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                        <span>Nhập dữ liệu (Import)</span>
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => {
-                        setIsBoardMenuOpen(false);
-                        setIsExportModalOpen(true);
-                      }}
-                      className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                      <span>Xuất dữ liệu (Export)</span>
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setIsBoardMenuOpen(false);
-                        setIsShareOpen(true);
-                      }}
-                      className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
-                    >
-                      <Users className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                      <span>Quản lý thành viên & Quyền</span>
-                    </button>
-
-                    {board?.canDelete && !isGuest && (
-                      <>
-                        <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
-                        {board.is_archived ? (
+                      {canManageBoardSettings && (
+                        <>
                           <button
                             onClick={() => {
                               setIsBoardMenuOpen(false);
-                              handleRestoreBoard();
+                              setIsAutomationModalOpen(true);
                             }}
-                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
                           >
-                            <RotateCcw className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span>Khôi phục Bảng</span>
+                            <Zap className="w-3.5 h-3.5 shrink-0 text-amber-500 fill-amber-500" />
+                            <span>Tự động hóa (Automation)</span>
                           </button>
-                        ) : (
+
                           <button
-                            onClick={handleArchiveBoard}
-                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              setIsCustomFieldsModalOpen(true);
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
                           >
-                            <Archive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span>Lưu trữ Bảng (Archive)</span>
+                            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <span>Trường tùy chỉnh (Custom Fields)</span>
                           </button>
-                        )}
 
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              setIsAppearanceOpen(true);
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <Palette className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <span>Đổi hình nền & Biểu tượng</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              setIsEditOpen(true);
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <span>Chỉnh sửa thông tin Bảng</span>
+                          </button>
+                        </>
+                      )}
+
+                      {!isGuest && isWorkspaceMember && (
                         <button
                           onClick={() => {
                             setIsBoardMenuOpen(false);
-                            handleDeleteBoard();
+                            setIsCopyOpen(true);
                           }}
-                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-[#dc2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
                         >
-                          <Trash2 className="w-3.5 h-3.5 shrink-0 text-[#dc2626] dark:text-rose-400" />
-                          <span>Xóa Bảng vĩnh viễn</span>
+                          <Copy className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>Nhân bản Bảng (Copy)</span>
                         </button>
-                      </>
-                    )}
+                      )}
 
-                    {!board?.canDelete && (
-                      <>
-                        <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
+                      {canEditBoard && !isGuest && (
                         <button
                           onClick={() => {
                             setIsBoardMenuOpen(false);
-                            handleLeaveBoard();
+                            setIsSaveAsTemplateOpen(true);
                           }}
-                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-[#dc2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
                         >
-                          <LogOut className="w-3.5 h-3.5 shrink-0 text-[#dc2626] dark:text-rose-400" />
-                          <span>Rời khỏi Bảng</span>
+                          <LayoutTemplate className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>Lưu thành Mẫu (Template)</span>
                         </button>
-                      </>
-                    )}
+                      )}
+
+                      {canEditBoard && (
+                        <>
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              setIsImportModalOpen(true);
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <Upload className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <span>Nhập dữ liệu (Import)</span>
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              setIsExportModalOpen(true);
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <span>Xuất dữ liệu (Export)</span>
+                          </button>
+                        </>
+                      )}
+
+                      {canShareOrInvite && (
+                        <button
+                          onClick={() => {
+                            setIsBoardMenuOpen(false);
+                            setIsShareOpen(true);
+                          }}
+                          className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                        >
+                          <Users className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>{canManageMembers ? 'Quản lý thành viên & Quyền' : 'Mời thành viên'}</span>
+                        </button>
+                      )}
+
+                      {board?.canDelete && !isGuest && (
+                        <>
+                          <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
+                          {board.is_archived ? (
+                            <button
+                              onClick={() => {
+                                setIsBoardMenuOpen(false);
+                                handleRestoreBoard();
+                              }}
+                              className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                              <span>Khôi phục Bảng</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={handleArchiveBoard}
+                              className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                            >
+                              <Archive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                              <span>Lưu trữ Bảng (Archive)</span>
+                            </button>
+                          )}
+
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              handleDeleteBoard();
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-[#dc2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0 text-[#dc2626] dark:text-rose-400" />
+                            <span>Xóa Bảng vĩnh viễn</span>
+                          </button>
+                        </>
+                      )}
+
+                      {isBoardMember && !board?.canDelete && (
+                        <>
+                          <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
+                          <button
+                            onClick={() => {
+                              setIsBoardMenuOpen(false);
+                              handleLeaveBoard();
+                            }}
+                            className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-[#dc2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 leading-4 cursor-pointer transition-colors"
+                          >
+                            <LogOut className="w-3.5 h-3.5 shrink-0 text-[#dc2626] dark:text-rose-400" />
+                            <span>Rời khỏi Bảng</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2956,12 +3143,13 @@ export default function BoardDetailPage({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {canClaimEditor({
-                editor_join_mode: editorJoinMode,
-                boardRole: 'VIEWER',
-                isWorkspaceMember,
-                isGuest,
-              }) ? (
+              {(board?.canClaimEditor ??
+                canClaimEditor({
+                  editor_join_mode: editorJoinMode,
+                  boardRole: 'VIEWER',
+                  isWorkspaceMember,
+                  isGuest,
+                })) ? (
                 <button
                   type="button"
                   onClick={handleClaimEditor}
@@ -3180,11 +3368,12 @@ export default function BoardDetailPage({
         )}
 
         {/* Analytics / Statistics View */}
-        {activeView === 'analytics' && (
+        {activeView === 'analytics' && !isPublicNonMember && (
           <div className="flex-1 min-h-0 overflow-y-auto relative z-10">
             <BoardAnalyticsView
               boardId={boardId}
               onCardClick={handleOpenCardDetail}
+              canEdit={canEditBoard}
             />
           </div>
         )}
@@ -3204,30 +3393,39 @@ export default function BoardDetailPage({
         }}
       />
 
-      <ShareBoardModal
-        isOpen={isShareOpen}
-        board={board}
-        workspaceMembers={workspaceMembers}
-        currentUserId={user?.id}
-        activeUserIds={activeUserIds}
-        onClose={() => setIsShareOpen(false)}
-        onUpdated={() => void fetchBoard(true)}
-      />
+      {canShareOrInvite && (
+        <ShareBoardModal
+          isOpen={isShareOpen}
+          board={board}
+          workspaceMembers={workspaceMembers}
+          currentUserId={user?.id}
+          activeUserIds={activeUserIds}
+          onClose={() => setIsShareOpen(false)}
+          onUpdated={() => void fetchBoard(true)}
+          onMemberAdded={handleMemberAdded}
+          onMemberRemoved={handleMemberRemoved}
+          onMemberRoleUpdated={handleMemberRoleUpdated}
+        />
+      )}
 
-      <EditBoardModal
-        isOpen={isEditOpen}
-        board={board}
-        onClose={() => setIsEditOpen(false)}
-        onUpdated={() => void fetchBoard(true)}
-        onOpenAppearance={() => setIsAppearanceOpen(true)}
-      />
+      {canManageBoardSettings && (
+        <EditBoardModal
+          isOpen={isEditOpen}
+          board={board}
+          onClose={() => setIsEditOpen(false)}
+          onUpdated={() => void fetchBoard(true)}
+          onOpenAppearance={() => setIsAppearanceOpen(true)}
+        />
+      )}
 
-      <BoardAppearanceModal
-        isOpen={isAppearanceOpen}
-        board={board}
-        onClose={() => setIsAppearanceOpen(false)}
-        onUpdated={() => fetchBoard(true)}
-      />
+      {canManageBoardSettings && (
+        <BoardAppearanceModal
+          isOpen={isAppearanceOpen}
+          board={board}
+          onClose={() => setIsAppearanceOpen(false)}
+          onUpdated={() => fetchBoard(true)}
+        />
+      )}
 
       <CopyBoardModal
         isOpen={isCopyOpen}
@@ -3242,12 +3440,15 @@ export default function BoardDetailPage({
         onClose={() => setIsSaveAsTemplateOpen(false)}
       />
 
-      <ExportBoardModal
-        isOpen={isExportModalOpen}
-        onClose={() => setIsExportModalOpen(false)}
-        boardId={boardId}
-        boardTitle={board?.name}
-      />
+      {canEditBoard && (
+        <ExportBoardModal
+          isOpen={isExportModalOpen}
+          onClose={() => setIsExportModalOpen(false)}
+          boardId={boardId}
+          boardTitle={board?.name}
+          canEdit={canEditBoard}
+        />
+      )}
 
       <ImportBoardModal
         isOpen={isImportModalOpen}
@@ -3383,6 +3584,9 @@ export default function BoardDetailPage({
         onSelectCard={(cId) => setSelectedCardId(cId)}
         activeUserIds={activeUserIds}
         canEdit={canEditBoard}
+        canComment={canCommentOnBoard}
+        canManageBoard={canManageBoardSettings}
+        isGuest={isGuest}
       />
 
       {/* 3. Copy List Modal */}
@@ -3431,7 +3635,7 @@ export default function BoardDetailPage({
       />
 
       {/* AI DAILY STANDUP & SUMMARY MODAL */}
-      {isAiStandupOpen && (
+      {canEditBoard && isAiStandupOpen && (
         <div className="fixed inset-0 z-70 overflow-hidden flex items-center justify-center p-4">
           {/* Backdrop */}
           <div
@@ -3828,43 +4032,49 @@ export default function BoardDetailPage({
       )}
 
       {/* Floating AI Copilot Trigger */}
-      <button
-        onClick={() => setIsCopilotOpen(true)}
-        className="fixed bottom-6 right-6 z-30 px-3.5 py-2 rounded-md shadow-md transition-all flex items-center gap-2 cursor-pointer group hover:scale-105 active:scale-95"
-        style={{
-          backgroundColor: 'var(--color-primary)',
-          color: 'var(--color-primary-contrast, #ffffff)',
-          border: '1px solid var(--color-primary-dark)',
-        }}
-        title="Mở Trợ lý AI Copilot"
-      >
-        <Sparkles className="w-4 h-4 text-amber-300" />
-        <span className="text-xs font-semibold tracking-wide">AI Copilot</span>
-      </button>
+      {canEditBoard && (
+        <button
+          onClick={() => setIsCopilotOpen(true)}
+          className="fixed bottom-6 right-6 z-30 px-3.5 py-2 rounded-md shadow-md transition-all flex items-center gap-2 cursor-pointer group hover:scale-105 active:scale-95"
+          style={{
+            backgroundColor: 'var(--color-primary)',
+            color: 'var(--color-primary-contrast, #ffffff)',
+            border: '1px solid var(--color-primary-dark)',
+          }}
+          title="Mở Trợ lý AI Copilot"
+        >
+          <Sparkles className="w-4 h-4 text-amber-300" />
+          <span className="text-xs font-semibold tracking-wide">AI Copilot</span>
+        </button>
+      )}
 
       {/* AI Risk Scanner Modal */}
-      <BoardRiskScannerModal
-        isOpen={isRiskScannerOpen}
-        onClose={() => setIsRiskScannerOpen(false)}
-        boardId={boardId}
-        boardTitle={board?.name}
-        onOpenCard={(cardId) => {
-          setSelectedCardId(cardId);
-          setIsCardDetailOpen(true);
-        }}
-      />
+      {canEditBoard && (
+        <BoardRiskScannerModal
+          isOpen={isRiskScannerOpen}
+          onClose={() => setIsRiskScannerOpen(false)}
+          boardId={boardId}
+          boardTitle={board?.name}
+          onOpenCard={(cardId) => {
+            setSelectedCardId(cardId);
+            setIsCardDetailOpen(true);
+          }}
+        />
+      )}
 
       {/* AI Board Copilot Drawer */}
-      <BoardCopilotDrawer
-        isOpen={isCopilotOpen}
-        onClose={() => setIsCopilotOpen(false)}
-        boardId={boardId}
-        boardTitle={board?.name}
-        onOpenCard={(cardId) => {
-          setSelectedCardId(cardId);
-          setIsCardDetailOpen(true);
-        }}
-      />
+      {canEditBoard && (
+        <BoardCopilotDrawer
+          isOpen={isCopilotOpen}
+          onClose={() => setIsCopilotOpen(false)}
+          boardId={boardId}
+          boardTitle={board?.name}
+          onOpenCard={(cardId) => {
+            setSelectedCardId(cardId);
+            setIsCardDetailOpen(true);
+          }}
+        />
+      )}
 
       {/* Comprehensive Board Filter Modal matching Trello design */}
       <BoardFilterModal
@@ -3883,7 +4093,7 @@ export default function BoardDetailPage({
       />
 
       {/* Custom Fields Modal */}
-      {isCustomFieldsModalOpen && (
+      {canManageBoardSettings && isCustomFieldsModalOpen && (
         <CustomFieldsModal
           boardId={boardId}
           isOpen={isCustomFieldsModalOpen}
@@ -3893,7 +4103,7 @@ export default function BoardDetailPage({
       )}
 
       {/* Automation Modal */}
-      {isAutomationModalOpen && (
+      {canManageBoardSettings && isAutomationModalOpen && (
         <AutomationModal
           boardId={boardId}
           isOpen={isAutomationModalOpen}

@@ -858,34 +858,52 @@ export class TemplatesService {
   }
 
   private async verifyBoardAccess(boardId: string, userId: string) {
+    const { data: board } = await this.supabase
+      .from('boards')
+      .select('id, workspace_id, workspace:workspaces (owner_id)')
+      .eq('id', boardId)
+      .maybeSingle();
+
+    if (!board) {
+      throw new NotFoundException('Không tìm thấy Board nguồn');
+    }
+
+    const isWorkspaceOwner = (board.workspace as any)?.owner_id === userId;
+    if (isWorkspaceOwner) {
+      return;
+    }
+
+    const { data: wsMember } = board.workspace_id
+      ? await this.supabase
+          .from('workspace_members')
+          .select('id, role')
+          .eq('workspace_id', board.workspace_id)
+          .eq('user_id', userId)
+          .maybeSingle()
+      : { data: null };
+
+    if (!wsMember || wsMember.role === 'GUEST') {
+      throw new ForbiddenException('Khách (Guest) không có quyền lưu Bảng thành mẫu');
+    }
+
+    if (wsMember && (wsMember.role === 'ADMIN' || wsMember.role === 'OWNER')) {
+      return;
+    }
+
     const { data: member } = await this.supabase
       .from('board_members')
-      .select('id')
+      .select('id, role')
       .eq('board_id', boardId)
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (!member) {
-      const { data: board } = await this.supabase
-        .from('boards')
-        .select('workspace_id')
-        .eq('id', boardId)
-        .maybeSingle();
-
-      if (!board) {
-        throw new NotFoundException('Không tìm thấy Board nguồn');
-      }
-
-      const { data: workspace } = await this.supabase
-        .from('workspaces')
-        .select('owner_id')
-        .eq('id', board.workspace_id)
-        .maybeSingle();
-
-      if (workspace?.owner_id !== userId) {
-        throw new ForbiddenException('Bạn không có quyền truy cập Bảng này để lưu thành mẫu');
-      }
+    if (member && ['ADMIN', 'EDITOR', 'MEMBER'].includes(member.role)) {
+      return;
     }
+
+    throw new ForbiddenException(
+      'Bạn cần quyền Quản trị viên (Admin) hoặc Biên tập viên (Editor) và không phải Khách (Guest) để lưu Bảng thành mẫu',
+    );
   }
 
   private async verifyWorkspaceAccess(workspaceId: string, userId: string) {

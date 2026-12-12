@@ -69,10 +69,11 @@ export class ImportExportController {
   @ApiOperation({ summary: 'Kiểm tra tính hợp lệ và xem trước dữ liệu nhập (Preview & Validate)' })
   @ApiResponse({ status: 200, description: 'Kết quả kiểm tra & tóm tắt dữ liệu' })
   async validateImport(
-    @Param('workspaceId') _workspaceId: string,
+    @Param('workspaceId') workspaceId: string,
+    @CurrentUser('id') userId: string,
     @Body() dto: ValidateImportDto,
   ) {
-    return this.importExportService.validateImportData(dto.rawData);
+    return this.importExportService.validateImport(workspaceId, userId, dto.rawData);
   }
 
   @Post('workspaces/:workspaceId/import-board')

@@ -25,6 +25,7 @@ import { apiClient } from '@/lib/api-client';
 interface BoardAnalyticsViewProps {
   boardId: string;
   onCardClick?: (cardId: string) => void;
+  canEdit?: boolean;
 }
 
 
@@ -56,9 +57,9 @@ interface AnalyticsData {
   members: {
     userId: string;
     name: string;
-    email: string;
+    email?: string;
     avatar: string | null;
-    role: string;
+    role?: string;
     assignedCardsCount: number;
     completedCardsCount: number;
     overdueCardsCount: number;
@@ -102,6 +103,7 @@ interface AiInsightsData {
 export default function BoardAnalyticsView({
   boardId,
   onCardClick,
+  canEdit = false,
 }: BoardAnalyticsViewProps) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [aiInsights, setAiInsights] = useState<AiInsightsData | null>(null);
@@ -169,17 +171,31 @@ export default function BoardAnalyticsView({
     ];
 
     // Sheet 2: Danh sách thành viên & Workload
+    const hasMemberEmails = data.members.some((m) => Boolean(m.email));
     const memberSheetData = [
-      ['Tên thành viên', 'Email', 'Vai trò', 'Tổng thẻ nhận', 'Đã hoàn thành', 'Quá hạn', 'Tỷ lệ hoàn thành'],
-      ...data.members.map((m) => [
-        m.name,
-        m.email,
-        m.role,
-        m.assignedCardsCount,
-        m.completedCardsCount,
-        m.overdueCardsCount,
-        `${m.completionRate}%`,
-      ]),
+      hasMemberEmails
+        ? ['Tên thành viên', 'Email', 'Vai trò', 'Tổng thẻ nhận', 'Đã hoàn thành', 'Quá hạn', 'Tỷ lệ hoàn thành']
+        : ['Tên thành viên', 'Vai trò', 'Tổng thẻ nhận', 'Đã hoàn thành', 'Quá hạn', 'Tỷ lệ hoàn thành'],
+      ...data.members.map((m) =>
+        hasMemberEmails
+          ? [
+              m.name,
+              m.email || '',
+              m.role || '',
+              m.assignedCardsCount,
+              m.completedCardsCount,
+              m.overdueCardsCount,
+              `${m.completionRate}%`,
+            ]
+          : [
+              m.name,
+              m.role || '',
+              m.assignedCardsCount,
+              m.completedCardsCount,
+              m.overdueCardsCount,
+              `${m.completionRate}%`,
+            ],
+      ),
     ];
 
     // Sheet 3: Danh sách cột
@@ -258,26 +274,30 @@ export default function BoardAnalyticsView({
         </div>
 
         <div className="flex items-center gap-2 self-start md:self-auto">
-          {/* Nút Phân tích AI */}
-          <button
-            onClick={handleGenerateAiInsights}
-            disabled={isAiLoading}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#f28d8d] hover:bg-[#e57a7a] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
-            title="Sử dụng AI phân tích toàn diện bảng và đưa ra khuyến nghị"
-          >
-            <Sparkles className={`w-3.5 h-3.5 ${isAiLoading ? 'animate-spin' : ''}`} />
-            <span>{isAiLoading ? 'AI đang phân tích...' : 'AI Insights'}</span>
-          </button>
+          {canEdit && (
+            <>
+              {/* Nút Phân tích AI */}
+              <button
+                onClick={handleGenerateAiInsights}
+                disabled={isAiLoading}
+                className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#f28d8d] hover:bg-[#e57a7a] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
+                title="Sử dụng AI phân tích toàn diện bảng và đưa ra khuyến nghị"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${isAiLoading ? 'animate-spin' : ''}`} />
+                <span>{isAiLoading ? 'AI đang phân tích...' : 'AI Insights'}</span>
+              </button>
 
-          {/* Nút Xuất Excel */}
-          <button
-            onClick={handleExportExcel}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 text-xs font-semibold border border-slate-300 hover:border-[#87ceeb] transition-colors shadow-2xs cursor-pointer"
-            title="Xuất toàn bộ báo cáo ra file Excel (.xlsx)"
-          >
-            <Download className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Xuất Excel</span>
-          </button>
+              {/* Nút Xuất Excel */}
+              <button
+                onClick={handleExportExcel}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 text-xs font-semibold border border-slate-300 hover:border-[#87ceeb] transition-colors shadow-2xs cursor-pointer"
+                title="Xuất toàn bộ báo cáo ra file Excel (.xlsx)"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Xuất Excel</span>
+              </button>
+            </>
+          )}
 
           {/* Nút Refresh */}
           <button
@@ -476,7 +496,7 @@ export default function BoardAnalyticsView({
       </div>
 
       {/* Main Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className={`grid grid-cols-1 ${canEdit ? 'lg:grid-cols-2' : ''} gap-6`}>
         {/* Biểu đồ Phân bổ Thẻ theo Cột (List Breakdown) */}
         <div className="p-5 rounded-lg bg-white border border-slate-300 shadow-2xs">
           <div className="flex items-center justify-between mb-4">
@@ -529,74 +549,78 @@ export default function BoardAnalyticsView({
         </div>
 
         {/* Biểu đồ Khối lượng công việc theo Thành viên (Member Workload) */}
-        <div className="p-5 rounded-lg bg-white border border-slate-300 shadow-2xs">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-slate-600" />
-                <span>Khối Lượng Công Việc (Workload)</span>
-              </h3>
-              <p className="text-xs text-slate-500">Phân bổ task và hiệu suất của từng thành viên</p>
+        {canEdit && (
+          <div className="p-5 rounded-lg bg-white border border-slate-300 shadow-2xs">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-slate-600" />
+                  <span>Khối Lượng Công Việc (Workload)</span>
+                </h3>
+                <p className="text-xs text-slate-500">Phân bổ task và hiệu suất của từng thành viên</p>
+              </div>
+              {data.unassignedCardsCount > 0 && (
+                <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded-xs">
+                  {data.unassignedCardsCount} thẻ chưa gán
+                </span>
+              )}
             </div>
-            {data.unassignedCardsCount > 0 && (
-              <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded-xs">
-                {data.unassignedCardsCount} thẻ chưa gán
-              </span>
-            )}
-          </div>
 
-          <div className="space-y-2 pt-1 max-h-[320px] overflow-y-auto pr-1">
-            {members.length === 0 ? (
-              <div className="text-xs text-slate-400 py-6 text-center">Bảng chưa có thành viên nào</div>
-            ) : (
-              members.map((member) => (
-                <div
-                  key={member.userId}
-                  className="p-2 rounded-md hover:bg-slate-50 transition-colors border border-transparent hover:border-slate-200"
-                >
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {member.avatar ? (
-                        <img
-                          src={member.avatar}
-                          alt={member.name}
-                          className="w-5 h-5 rounded-full object-cover shrink-0 border border-slate-200"
-                        />
-                      ) : (
-                        <div className="w-5 h-5 rounded-full bg-[#f28d8d] text-white flex items-center justify-center font-bold text-[9px] shrink-0 shadow-2xs">
-                          {member.name.charAt(0).toUpperCase()}
+            <div className="space-y-2 pt-1 max-h-[320px] overflow-y-auto pr-1">
+              {members.length === 0 ? (
+                <div className="text-xs text-slate-400 py-6 text-center">Bảng chưa có thành viên nào</div>
+              ) : (
+                members.map((member) => (
+                  <div
+                    key={member.userId}
+                    className="p-2 rounded-md hover:bg-slate-50 transition-colors border border-transparent hover:border-slate-200"
+                  >
+                    <div className="flex items-center justify-between text-xs mb-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {member.avatar ? (
+                          <img
+                            src={member.avatar}
+                            alt={member.name}
+                            className="w-5 h-5 rounded-full object-cover shrink-0 border border-slate-200"
+                          />
+                        ) : (
+                          <div className="w-5 h-5 rounded-full bg-[#f28d8d] text-white flex items-center justify-center font-bold text-[9px] shrink-0 shadow-2xs">
+                            {member.name.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-800 truncate">{member.name}</p>
+                          {member.role && (
+                            <p className="text-[10px] text-slate-400 truncate">{member.role}</p>
+                          )}
                         </div>
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-800 truncate">{member.name}</p>
-                        <p className="text-[10px] text-slate-400 truncate">{member.role}</p>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-semibold text-slate-900">{member.assignedCardsCount} thẻ</span>
+                        {member.overdueCardsCount > 0 && (
+                          <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded-xs">
+                            {member.overdueCardsCount} trễ
+                          </span>
+                        )}
+                        <span className="text-[11px] font-semibold text-emerald-700 w-8 text-right">
+                          {member.completionRate}%
+                        </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span className="font-semibold text-slate-900">{member.assignedCardsCount} thẻ</span>
-                      {member.overdueCardsCount > 0 && (
-                        <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.2 rounded-xs">
-                          {member.overdueCardsCount} trễ
-                        </span>
-                      )}
-                      <span className="text-[11px] font-semibold text-emerald-700 w-8 text-right">
-                        {member.completionRate}%
-                      </span>
+                    <div className="w-full bg-slate-100 h-1.5 rounded-xs overflow-hidden">
+                      <div
+                        className="bg-emerald-600 h-full rounded-xs transition-all duration-500"
+                        style={{ width: `${member.completionRate}%` }}
+                      />
                     </div>
                   </div>
-
-                  <div className="w-full bg-slate-100 h-1.5 rounded-xs overflow-hidden">
-                    <div
-                      className="bg-emerald-600 h-full rounded-xs transition-all duration-500"
-                      style={{ width: `${member.completionRate}%` }}
-                    />
-                  </div>
-                </div>
-              ))
-            )}
+                ))
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Secondary Row: Labels & Checklist Stats */}

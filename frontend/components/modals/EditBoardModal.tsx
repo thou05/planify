@@ -35,7 +35,8 @@ export default function EditBoardModal({
 
   const canChangeVisibility = Boolean(
     !isGuest &&
-      (board?.canChangeVisibility ||
+      (board?.canManageBoard ||
+        board?.canChangeVisibility ||
         isWsAdminUser ||
         board?.currentUserBoardRole === 'ADMIN' ||
         board?.isWorkspaceOwner ||
@@ -52,7 +53,7 @@ export default function EditBoardModal({
     }
   }, [board]);
 
-  if (!isOpen || !board) return null;
+  if (!isOpen || !board || !canChangeVisibility) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
