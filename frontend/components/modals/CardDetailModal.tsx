@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { apiClient } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import { createRealtimeClient } from '@/lib/supabase';
@@ -528,6 +528,10 @@ function CardDetailSession({
   const [tempEnableStart, setTempEnableStart] = useState(false);
   const [tempEnableDue, setTempEnableDue] = useState(false);
   const [tempReminderMinutes, setTempReminderMinutes] = useState<number>(-1);
+  const dateRangeErrorId = useId();
+  const hasInvalidDateRange =
+    tempEnableStart && tempEnableDue && !!tempStartDate && !!tempDueDate &&
+    new Date(tempDueDate).getTime() < new Date(tempStartDate).getTime();
 
   // Checklists state
   const [checklists, setChecklists] = useState<Checklist[]>([]);
@@ -1372,7 +1376,7 @@ function CardDetailSession({
 
   // Save Dates from Popup
   const handleSaveDates = async () => {
-    if (!effectiveCardId) return;
+    if (!effectiveCardId || hasInvalidDateRange) return;
     const finalStartDate = tempEnableStart && tempStartDate ? new Date(tempStartDate).toISOString() : null;
     const finalDueDate = tempEnableDue && tempDueDate ? new Date(tempDueDate).toISOString() : null;
 
@@ -5837,8 +5841,15 @@ function CardDetailSession({
                       type="datetime-local"
                       value={tempDueDate}
                       onChange={(e) => setTempDueDate(e.target.value)}
+                      aria-invalid={hasInvalidDateRange}
+                      aria-describedby={hasInvalidDateRange ? dateRangeErrorId : undefined}
                       className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-md p-2.5 focus:outline-none focus:border-[#87ceeb] focus:ring-1 focus:ring-[#87ceeb]/40 transition-all font-medium"
                     />
+                  )}
+                  {hasInvalidDateRange && (
+                    <p id={dateRangeErrorId} role="alert" className="text-xs text-rose-600">
+                      Ngày giờ hết hạn không được sớm hơn ngày giờ bắt đầu.
+                    </p>
                   )}
                 </div>
 
@@ -5882,7 +5893,8 @@ function CardDetailSession({
                   <button
                     type="button"
                     onClick={handleSaveDates}
-                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#f28d8d] hover:bg-[#e57a7a] rounded-md shadow-2xs transition-colors cursor-pointer"
+                    disabled={hasInvalidDateRange}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#f28d8d] enabled:hover:bg-[#e57a7a] rounded-md shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Lưu
                   </button>

@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, Matches } from 'class-validator';
 
 export class GoogleAuthDto {
   @ApiProperty({
@@ -9,6 +9,12 @@ export class GoogleAuthDto {
   @IsString()
   @IsNotEmpty({ message: 'Google credential không được để trống' })
   credential: string;
+
+  @ApiPropertyOptional({ description: 'Mã OTP xác nhận email khi đăng ký bằng Google lần đầu' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Mã OTP phải gồm đúng 6 chữ số' })
+  otp?: string;
 
   @ApiPropertyOptional({
     description: 'Deprecated: bị bỏ qua ở server, thông tin email chỉ đọc từ Google ID token đã xác thực',

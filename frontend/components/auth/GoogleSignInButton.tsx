@@ -2,7 +2,8 @@
 
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { Loader2, AlertCircle } from 'lucide-react';
-import { useAuth } from '@/lib/auth-context';
+import { useAuth, type GoogleOtpChallenge } from '@/lib/auth-context';
+import OtpModal from './OtpModal';
 import { useTheme } from '@/lib/theme-context';
 
 declare global {
@@ -77,6 +78,7 @@ export default function GoogleSignInButton({
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleReady, setIsGoogleReady] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
+  const [googleSignup, setGoogleSignup] = useState<(GoogleOtpChallenge & { credential: string }) | null>(null);
   const [showDevModal, setShowDevModal] = useState(false);
   const [devEmail, setDevEmail] = useState('demo.user@gmail.com');
   const [devName, setDevName] = useState('Google Demo User');
@@ -92,7 +94,8 @@ export default function GoogleSignInButton({
         if (onSuccess) {
           await onSuccess(credential);
         } else {
-          await loginWithGoogle(credential);
+          const challenge = await loginWithGoogle(credential);
+          if (challenge?.requiresOtp) setGoogleSignup({ ...challenge, credential });
         }
       } catch (err: unknown) {
         const error = err instanceof Error ? err : new Error('Không thể đăng nhập với Google.');
@@ -247,7 +250,7 @@ export default function GoogleSignInButton({
         {/* Let the user click Google's button directly, including its iframe. */}
         <div
           ref={googleButtonRef}
-          inert={disabled || isLoading || !isGoogleReady}
+          inert={disabled || isLoading || !!googleSignup || !isGoogleReady}
           aria-hidden={!isGoogleReady}
           className={`w-full flex justify-center ${isGoogleReady && !isLoading ? '' : 'invisible absolute inset-x-0 top-0'} ${disabled ? 'opacity-50' : ''}`}
         />
@@ -277,6 +280,32 @@ export default function GoogleSignInButton({
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>{googleError}</span>
         </p>
+      )}
+
+      {googleSignup && (
+        <OtpModal
+          isOpen
+          email={googleSignup.email}
+          title="Xác nhận email để tạo tài khoản"
+          notice={googleSignup.warning}
+          isLoading={isLoading}
+          onClose={() => setGoogleSignup(null)}
+          onVerify={async (otp) => {
+            setIsLoading(true);
+            try {
+              await loginWithGoogle(googleSignup.credential, otp);
+              setGoogleSignup(null);
+            } finally {
+              setIsLoading(false);
+            }
+          }}
+          onResendOtp={async () => {
+            const challenge = await loginWithGoogle(googleSignup.credential);
+            setGoogleSignup((current) =>
+              current === googleSignup && challenge ? { ...current, ...challenge } : current,
+            );
+          }}
+        />
       )}
 
       {/* Dev Simulation Modal when NEXT_PUBLIC_GOOGLE_CLIENT_ID is not configured */}

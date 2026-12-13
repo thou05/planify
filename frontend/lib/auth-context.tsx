@@ -38,13 +38,19 @@ export interface OtpDispatchResponse {
   warning?: string;
 }
 
+export interface GoogleOtpChallenge {
+  requiresOtp: true;
+  email: string;
+  warning?: string;
+}
+
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
-  loginWithGoogle: (credential: string) => Promise<void>;
+  loginWithGoogle: (credential: string, otp?: string) => Promise<GoogleOtpChallenge | undefined>;
   sendRegisterOtp: (email: string, name?: string) => Promise<OtpDispatchResponse>;
   verifyRegisterOtp: (data: { name: string; email: string; password: string; otp: string }) => Promise<void>;
   forgotPassword: (email: string) => Promise<OtpDispatchResponse>;
@@ -165,10 +171,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginWithGoogle = useCallback(async (credential: string) => {
-    const res = await apiClient<{ user: User; accessToken?: string; token?: string }>('/auth/google', {
-      data: { credential },
+  const loginWithGoogle = useCallback(async (credential: string, otp?: string) => {
+    const res = await apiClient<GoogleOtpChallenge | {
+      requiresOtp?: false; user: User; accessToken?: string; token?: string;
+    }>('/auth/google', {
+      data: { credential, otp },
     });
+
+    if (res.data?.requiresOtp) return res.data;
 
     const authToken = res.data?.accessToken || res.data?.token;
     if (authToken) {
