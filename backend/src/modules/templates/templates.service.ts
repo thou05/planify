@@ -562,6 +562,7 @@ export class TemplatesService {
     const { data: lists } = await this.supabase
       .from('lists')
       .select('id, title, position, limit')
+      .eq('is_archived', false)
       .eq('board_id', boardId)
       .order('position', { ascending: true });
 
@@ -574,6 +575,7 @@ export class TemplatesService {
         .from('cards')
         .select('id, list_id, title, description, position')
         .in('list_id', listIds)
+        .eq('is_archived', false)
         .order('position', { ascending: true });
 
       const cardIds = (cards || []).map((c) => c.id);

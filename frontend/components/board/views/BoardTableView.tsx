@@ -12,7 +12,7 @@ import {
   CheckSquare,
   MessageSquare,
   Paperclip,
-  Trash2,
+  Archive,
   ExternalLink,
   ChevronRight,
   UserPlus,
@@ -27,14 +27,14 @@ interface BoardTableViewProps {
   board: any;
   onOpenCardDetail: (cardId: string) => void;
   onRefreshBoard: () => Promise<void>;
-  onDeleteCard: (cardId: string) => Promise<void>;
+  onArchiveCard: (cardId: string) => Promise<void>;
 }
 
 export default function BoardTableView({
   board,
   onOpenCardDetail,
   onRefreshBoard,
-  onDeleteCard,
+  onArchiveCard,
 }: BoardTableViewProps) {
   const canEdit = Boolean(board?.canEdit && !board?.is_archived);
   const [searchQuery, setSearchQuery] = useState('');
@@ -600,11 +600,11 @@ export default function BoardTableView({
                       </button>
                       {canEdit && (
                         <button
-                          onClick={() => onDeleteCard(card.id)}
-                          className="p-1 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                          title="Xóa thẻ"
+                          onClick={() => onArchiveCard(card.id)}
+                          className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          title="Lưu trữ thẻ"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Archive className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>

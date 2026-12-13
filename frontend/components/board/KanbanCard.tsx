@@ -14,7 +14,7 @@ import {
   Copy,
   Link as LinkIcon,
   ArrowRightLeft,
-  Trash2,
+  Archive,
   Edit2,
   Check,
   Paperclip,
@@ -76,7 +76,7 @@ interface KanbanCardProps {
   onToggleComplete?: (cardId: string, nextCompleted: boolean) => Promise<void> | void;
   onMoveCardRequest: (card: any) => void;
   onCopyCardRequest: (card: any) => void;
-  onDeleteCard: (cardId: string) => void;
+  onArchiveCard: (cardId: string) => void;
   onQuickEditTitle: (cardId: string, newTitle: string) => void;
   onDragStart: (e: React.DragEvent, cardId: string, sourceListId: string) => void;
   onDragEnd: (e: React.DragEvent) => void;
@@ -99,7 +99,7 @@ export default function KanbanCard({
   onToggleComplete,
   onMoveCardRequest,
   onCopyCardRequest,
-  onDeleteCard,
+  onArchiveCard,
   onQuickEditTitle,
   onDragStart,
   onDragEnd,
@@ -830,12 +830,12 @@ export default function KanbanCard({
               onClick={(e) => {
                 e.stopPropagation();
                 setIsMenuOpen(false);
-                onDeleteCard(card.id);
+                onArchiveCard(card.id);
               }}
-              className="w-full px-2.5 py-1.5 text-left text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 transition-colors cursor-pointer"
+              className="w-full px-2.5 py-1.5 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-              <span>Xóa thẻ</span>
+              <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              <span>Lưu trữ thẻ</span>
             </button>
           </div>,
           document.body

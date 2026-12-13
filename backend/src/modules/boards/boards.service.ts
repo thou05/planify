@@ -1,9 +1,13 @@
+import { withArchiveColumns } from '../../common/archive-schema';
+import { resolveBoardAccessContext } from '../../common/board-access';
 import {
   Injectable,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateBoardDto } from './dto/create-board.dto';
@@ -274,9 +278,34 @@ export class BoardsService {
     return this.findAllInWorkspace(workspaceId, userId, true);
   }
 
+  async findArchivedItems(boardId: string, userId: string) {
+    const access = await resolveBoardAccessContext(this.supabase, boardId, userId);
+    if (!access.canRead) throw new ForbiddenException('Bạn không có quyền truy cập bảng này');
+
+    const { data, error } = await this.supabase
+      .from('lists')
+      .select('id, title, is_archived, cards (id, title, is_archived)')
+      .eq('board_id', boardId)
+      .order('position')
+      .order('position', { referencedTable: 'cards' });
+    if (error) throw new BadRequestException(error.message);
+
+    const lists = data ?? [];
+    return {
+      lists: lists.filter(list => list.is_archived).map(list => ({
+        id: list.id, title: list.title, cardCount: list.cards.length,
+      })),
+      cards: lists.filter(list => !list.is_archived).flatMap(list =>
+        list.cards.filter(card => card.is_archived).map(card => ({
+          id: card.id, title: card.title, listTitle: list.title,
+        })),
+      ),
+    };
+  }
+
   async findById(boardId: string, userId: string) {
-    const [boardQueryRes, pendingReqRes] = await Promise.all([
-      this.supabase
+    const loadBoard = (filterArchivedItems: boolean) => {
+      const query = this.supabase
         .from('boards')
         .select(`
         id,
@@ -354,8 +383,19 @@ export class BoardsService {
         labels (id, name, color),
         custom_fields (id, name, field_type)
       `)
-        .eq('id', boardId)
-        .maybeSingle(),
+        .eq('id', boardId);
+
+      if (filterArchivedItems) {
+        query.eq('lists.is_archived', false).eq('lists.cards.is_archived', false);
+      } else {
+        query.neq('lists.cards.status', 'ARCHIVED');
+      }
+
+      return query.maybeSingle();
+    };
+
+    const [boardResult, pendingReqRes] = await Promise.all([
+      withArchiveColumns(loadBoard),
       (async () => {
         try {
           return await this.supabase
@@ -371,11 +411,13 @@ export class BoardsService {
       })(),
     ]);
 
-    const { data: board, error } = boardQueryRes;
+    const { data: board, error } = boardResult;
 
-    if (error || !board) {
-      throw new NotFoundException('Không tìm thấy Board');
+    if (error) {
+      Logger.error(`Không thể tải Board ${boardId}: ${error.code} ${error.message}`, BoardsService.name);
+      throw new ServiceUnavailableException('Không thể tải dữ liệu Board lúc này. Vui lòng thử lại.');
     }
+    if (!board) throw new NotFoundException('Không tìm thấy Board');
 
     const b: any = board;
     const wsOwnerId = (b.workspace as any)?.owner_id;
@@ -1248,9 +1290,6 @@ export class BoardsService {
       }
     }
 
-    // Nghiệp vụ TC10 & Section 27: Cleanup toàn bộ Card Assignment của user trong Board này trước khi xóa BoardMember
-    await this.cleanupBoardCardAssignments(boardId, targetUserId);
-
     // Lấy thông tin thành viên bị xóa để ghi rõ tên trong dòng hoạt động
     const { data: targetUser } = await this.supabase
       .from('users')
@@ -1338,9 +1377,6 @@ export class BoardsService {
       }
     }
 
-    // Dọn dẹp Card Assignment của chính mình trong board trước khi rời
-    await this.cleanupBoardCardAssignments(boardId, currentUserId);
-
     const { error } = await this.supabase
       .from('board_members')
       .delete()
@@ -1348,6 +1384,12 @@ export class BoardsService {
       .eq('user_id', currentUserId);
 
     if (error) throw new BadRequestException(error.message);
+
+    this.supabase.emitBoardEvent(boardId, 'BOARD_MEMBERS_CHANGED', {
+      senderId: currentUserId,
+      targetUserId: currentUserId,
+      action: 'REMOVED',
+    });
 
     return { message: 'Bạn đã rời khỏi Board thành công' };
   }

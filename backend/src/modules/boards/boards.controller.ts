@@ -92,6 +92,12 @@ export class BoardsController {
     return this.boardsService.findArchivedInWorkspace(workspaceId, userId);
   }
 
+  @Get('boards/:id/archived-items')
+  @ApiOperation({ summary: 'Xem thẻ và danh sách đã lưu trữ' })
+  findArchivedItems(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.boardsService.findArchivedItems(id, userId);
+  }
+
   @Get('boards/:id')
   @ApiOperation({ summary: 'Chi tiết Board kèm Lists, Cards, Labels và Members' })
   @ApiResponse({ status: 200, description: 'Chi tiết Board' })

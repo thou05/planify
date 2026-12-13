@@ -433,6 +433,8 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
         )
       `)
       .eq('board_id', boardId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
     // 2. Lấy activity logs gần đây thuộc đúng board này và các card của board này
@@ -577,6 +579,8 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
         )
       `)
       .eq('board_id', boardId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
     if (error) {
@@ -845,6 +849,8 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
         )
       `)
       .eq('board_id', boardId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
     const now = new Date();

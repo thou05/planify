@@ -17,6 +17,7 @@ import {
   Copy,
   Link as LinkIcon,
   ArrowRightLeft,
+  Archive,
   Trash2,
   AlignLeft,
   Clock,
@@ -352,7 +353,7 @@ function CardDetailSession({
   workspaceId: externalWorkspaceId,
   onSelectCard,
   activeUserIds,
-  canEdit = true,
+  canEdit: canEditProp = true,
   canComment: canCommentProp,
   canManageBoard = false,
   isGuest = false,
@@ -376,7 +377,8 @@ function CardDetailSession({
   const detailRequestVersion = useRef(0);
   const [loadError, setLoadError] = useState('');
   const [card, setCard] = useState<any>(null);
-  const isArchived = Boolean(card?.list?.board?.is_archived);
+  const isArchived = Boolean(card?.is_archived || card?.list?.is_archived || card?.list?.board?.is_archived);
+  const canEdit = canEditProp && !isArchived;
   const defaultAllowComment = !isArchived && canComment({ isArchived, isPublicNonMember });
   const allowComment = !isArchived && (canCommentProp ?? defaultAllowComment);
   const allowViewActivities = canViewActivitiesProp ?? (!isGuest && !isPublicNonMember);
@@ -429,6 +431,8 @@ function CardDetailSession({
   // Members state
   const [assignees, setAssignees] = useState<any[]>([]);
   const [boardMembers, setBoardMembers] = useState<any[]>([]);
+  const [loadedAssigneeBoardId, setLoadedAssigneeBoardId] = useState<string | null>(null);
+  const [removingPreviousAssignee, setRemovingPreviousAssignee] = useState<string | null>(null);
   const [workspaceMembersList, setWorkspaceMembersList] = useState<any[]>(externalWsMembers || []);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
@@ -984,6 +988,7 @@ function CardDetailSession({
       const res = await apiClient<any[]>(`/boards/${boardId}/assignable-members`);
       if (res.success && res.data) {
         setBoardMembers(res.data);
+        setLoadedAssigneeBoardId(boardId);
       }
     } catch {
       // ignore
@@ -1296,6 +1301,7 @@ function CardDetailSession({
       updateChecklists(() => []);
       setAssignees([]);
       setBoardMembers([]);
+      setLoadedAssigneeBoardId(null);
       setCardLabels([]);
       setBoardLabels([]);
       setActiveItemDate(null);
@@ -1436,6 +1442,30 @@ function CardDetailSession({
       void alertDialog({ message: err.message || 'Không thể gỡ bỏ thời hạn', variant: 'error' });
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const openAssignees = () => {
+    setMemberSearchQuery('');
+    setIsMembersModalOpen(true);
+    const currentBoardId = card?.list?.board_id || boardId;
+    if (currentBoardId) void fetchBoardMembers(currentBoardId);
+  };
+
+  const removePreviousAssignee = async (userId: string) => {
+    if (!canEdit || !effectiveCardId || removingPreviousAssignee) return;
+    const targetCardId = effectiveCardId;
+    setRemovingPreviousAssignee(userId);
+    try {
+      await apiClient(`/cards/${targetCardId}/assignees/${userId}`, { method: 'DELETE' });
+      if (currentCardRef.current === targetCardId) {
+        setAssignees(previous => previous.filter(assignee => (assignee.user_id || assignee.user?.id) !== userId));
+      }
+      onCardUpdated();
+    } catch (err: any) {
+      void alertDialog({ message: err.message || 'Không thể gỡ người phụ trách', variant: 'error' });
+    } finally {
+      setRemovingPreviousAssignee(null);
     }
   };
 
@@ -1663,16 +1693,6 @@ function CardDetailSession({
       message: 'Bạn có chắc chắn muốn xóa nhãn này khỏi toàn bộ bảng không?',
       confirmText: 'Xóa nhãn',
       onConfirm: () => handleDeleteLabel(labelId),
-    });
-  };
-
-  const requestDeleteCard = () => {
-    setConfirmDialog({
-      isOpen: true,
-      title: 'Xóa thẻ này?',
-      message: 'Bạn có chắc chắn muốn xóa thẻ này cùng toàn bộ dữ liệu liên quan không?',
-      confirmText: 'Xóa thẻ',
-      onConfirm: () => handleDelete(),
     });
   };
 
@@ -2059,14 +2079,14 @@ function CardDetailSession({
     setTimeout(() => setCopyLinkSuccess(false), 2000);
   };
 
-  const handleDelete = async () => {
-    if (!effectiveCardId) return;
+  const handleArchive = async () => {
+    if (!canEdit || !effectiveCardId) return;
     try {
-      await apiClient(`/cards/${effectiveCardId}`, { method: 'DELETE' });
+      await apiClient(`/cards/${effectiveCardId}/archive`, { method: 'POST' });
       onCardUpdated();
       onClose();
     } catch (err: any) {
-      void alertDialog({ message: err.message || 'Không thể xóa thẻ', variant: 'error' });
+      void alertDialog({ message: err.message || 'Không thể lưu trữ thẻ', variant: 'error' });
     }
   };
 
@@ -2513,6 +2533,16 @@ function CardDetailSession({
   });
 
   const filteredSuggestedMembers: any[] = [];
+
+  const previousAssignees = loadedAssigneeBoardId === (card?.list?.board_id || boardId)
+    ? assignees.filter(assignee => {
+        const id = assignee.user_id || assignee.user?.id;
+        return id && !assignableMembers.some(member => member.user_id === id);
+      })
+    : [];
+  const filteredPreviousAssignees = previousAssignees.filter(assignee =>
+    (assignee.user?.name || '').toLowerCase().includes(memberSearchQuery.trim().toLowerCase()),
+  );
 
   const filteredItemBoardMembers = assignableMembers.filter((m) => {
     const q = itemMemberSearchQuery.toLowerCase().trim();
@@ -2979,10 +3009,7 @@ function CardDetailSession({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsMembersModalOpen(true);
-                    setMemberSearchQuery('');
-                  }}
+                  onClick={openAssignees}
                   className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer ${assignees.length > 0
                       ? 'text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300'
                       : 'text-slate-900 bg-slate-100 hover:bg-slate-200'
@@ -3159,12 +3186,12 @@ function CardDetailSession({
 
                 <button
                   type="button"
-                  onClick={requestDeleteCard}
-                  className="px-2 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-1 transition-colors cursor-pointer ml-auto"
-                  title="Xóa thẻ này"
+                  onClick={() => void handleArchive()}
+                  className="px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg flex items-center gap-1 transition-colors cursor-pointer ml-auto"
+                  title="Lưu trữ thẻ này"
                 >
-                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                  <span>Xóa thẻ</span>
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Lưu trữ thẻ</span>
                 </button>
               </div>
             ) : (
@@ -3232,7 +3259,10 @@ function CardDetailSession({
                         {assignees.map((a) => {
                           const member = a.board_member;
                           const uId = a.user_id || a.user?.id || member?.user?.id || member?.user_id;
-                          const isOnline = allowShowPresence && Boolean(activeUserIds?.has(uId));
+                          const isPreviousAssignee = previousAssignees.some(
+                            previous => (previous.user_id || previous.user?.id) === uId,
+                          );
+                          const isOnline = !isPreviousAssignee && allowShowPresence && Boolean(activeUserIds?.has(uId));
                           const uName = a.user?.name || member?.user?.name || 'Thành viên';
                           const uAvatar = a.user?.avatar || member?.user?.avatar;
                           const firstLetter = uName.charAt(0).toUpperCase();
@@ -3240,10 +3270,7 @@ function CardDetailSession({
                           return (
                             <div
                               key={a.id || member?.id}
-                              onClick={canEdit ? () => {
-                                setIsMembersModalOpen(true);
-                                setMemberSearchQuery('');
-                              } : undefined}
+                              onClick={canEdit ? openAssignees : undefined}
                               className={`group flex items-center gap-1.5 pl-1 pr-2.5 py-1 bg-slate-100 rounded-full border border-slate-200/80 transition-all shadow-2xs ${
                                 canEdit ? 'hover:bg-slate-200 cursor-pointer' : 'cursor-default'
                               }`}
@@ -3269,6 +3296,9 @@ function CardDetailSession({
                                 )}
                               </div>
                               <span className="text-xs font-semibold text-slate-900">{uName}</span>
+                              {isPreviousAssignee && (
+                                <span className="text-[10px] text-slate-500">Phân công cũ</span>
+                              )}
                             </div>
                           );
                         })}
@@ -3276,10 +3306,7 @@ function CardDetailSession({
                         {canEdit && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setIsMembersModalOpen(true);
-                              setMemberSearchQuery('');
-                            }}
+                            onClick={openAssignees}
                             className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
                             title="Thêm thành viên"
                           >
@@ -5751,6 +5778,31 @@ function CardDetailSession({
                 </div>
 
 
+                {filteredPreviousAssignees.length > 0 && (
+                  <div className="space-y-1 border-t border-slate-100 pt-2">
+                    <h4 className="px-2 py-1 text-[11px] font-bold uppercase text-slate-600">
+                      Phân công cũ
+                    </h4>
+                    {filteredPreviousAssignees.map(assignee => {
+                      const id = assignee.user_id || assignee.user?.id;
+                      return (
+                        <div key={id} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs">
+                          <span className="min-w-0 truncate font-semibold text-slate-700">
+                            {assignee.user?.name || 'Thành viên'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={removingPreviousAssignee !== null}
+                            onClick={() => void removePreviousAssignee(id)}
+                            className="shrink-0 rounded px-2 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            Gỡ phân công
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Footer */}

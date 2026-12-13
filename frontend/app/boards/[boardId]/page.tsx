@@ -29,6 +29,7 @@ import { useAuth } from '@/lib/auth-context';
 import { createRealtimeClient } from '@/lib/supabase';
 import { useShell } from '@/components/layout/ShellContext';
 import ListColumn from '@/components/board/ListColumn';
+import ArchivedItemsModal from '@/components/modals/ArchivedItemsModal';
 import CreateListModal from '@/components/modals/CreateListModal';
 import EditBoardModal from '@/components/modals/EditBoardModal';
 import BoardAppearanceModal from '@/components/board/BoardAppearanceModal';
@@ -196,6 +197,7 @@ export default function BoardDetailPage({
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isBoardMenuOpen, setIsBoardMenuOpen] = useState(false);
+  const [isArchivedItemsOpen, setIsArchivedItemsOpen] = useState(false);
   const [isAiMenuOpen, setIsAiMenuOpen] = useState(false);
   const [isCustomFieldsModalOpen, setIsCustomFieldsModalOpen] = useState(false);
   const [isAutomationModalOpen, setIsAutomationModalOpen] = useState(false);
@@ -1158,41 +1160,12 @@ export default function BoardDetailPage({
   const handleMemberRemoved = (removedUserId: string) => {
     if (!removedUserId) return;
     boardReadVersion.current += 1;
-    setBoard((prev: any) => {
-      if (!prev) return prev;
-      const removedMemberIds = new Set(
-        (prev.members || [])
-          .filter((m: any) => (m.user_id || m.user?.id) === removedUserId)
-          .map((m: any) => m.id)
-          .filter(Boolean)
-      );
-      const nextMembers = (prev.members || []).filter(
-        (m: any) => (m.user_id || m.user?.id) !== removedUserId
-      );
-      const nextLists = (prev.lists || []).map((list: any) => ({
-        ...list,
-        cards: (list.cards || []).map((card: any) => {
-          if (!Array.isArray(card.card_assignees) || card.card_assignees.length === 0) {
-            return card;
-          }
-          const nextAssignees = card.card_assignees.filter((ca: any) => {
-            const assigneeUserId =
-              ca?.user_id || ca?.user?.id || ca?.board_member?.user_id || ca?.board_member?.user?.id;
-            if (assigneeUserId === removedUserId) return false;
-            if (ca?.board_member_id && removedMemberIds.has(ca.board_member_id)) return false;
-            return true;
-          });
-          return nextAssignees.length === card.card_assignees.length
-            ? card
-            : { ...card, card_assignees: nextAssignees };
-        }),
-      }));
-      return {
-        ...prev,
-        members: nextMembers,
-        lists: nextLists,
-      };
-    });
+    setBoard((prev: any) => prev && ({
+      ...prev,
+      members: (prev.members || []).filter(
+        (member: any) => (member.user_id || member.user?.id) !== removedUserId,
+      ),
+    }));
   };
 
   const handleMemberRoleUpdated = (
@@ -2133,29 +2106,13 @@ export default function BoardDetailPage({
     }
   };
 
-  const handleDeleteList = async (listId: string) => {
-    if (!(await confirmDialog({ title: 'Xóa danh sách', message: 'Bạn có chắc chắn muốn xóa danh sách này cùng tất cả các thẻ bên trong?', variant: 'danger', confirmText: 'Xóa' }))) {
-      return;
-    }
-
-    const previousLists = board?.lists;
-
-    // 0ms Optimistic UI
-    setBoard((prev: any) => {
-      if (!prev?.lists) return prev;
-      return {
-        ...prev,
-        lists: prev.lists.filter((l: any) => l.id !== listId),
-      };
-    });
-
+  const handleArchiveItem = async (collection: 'cards' | 'lists', id: string) => {
+    if (!canEditBoard) return;
     try {
-      await apiClient(`/lists/${listId}`, { method: 'DELETE' });
+      await apiClient(`/${collection}/${id}/archive`, { method: 'POST' });
+      await fetchBoard(true);
     } catch (err: any) {
-      if (previousLists) {
-        setBoard((prev: any) => ({ ...prev, lists: previousLists }));
-      }
-      void alertDialog({ message: err.message || 'Không thể xóa danh sách', variant: 'error' });
+      void alertDialog({ message: err.message || 'Không thể lưu trữ mục này', variant: 'error' });
     }
   };
 
@@ -2394,35 +2351,6 @@ export default function BoardDetailPage({
         })),
       };
     });
-  };
-
-  const handleDeleteCard = async (cardId: string) => {
-    if (!canEditBoard) return;
-    if (!(await confirmDialog({ title: 'Xóa thẻ', message: 'Bạn có chắc chắn muốn xóa thẻ này?', variant: 'danger', confirmText: 'Xóa' }))) return;
-
-    const previousLists = board?.lists;
-
-    // 0ms Optimistic delete
-    setBoard((prev: any) => {
-      if (!prev?.lists) return prev;
-      return {
-        ...prev,
-        lists: prev.lists.map((list: any) => ({
-          ...list,
-          cards: (list.cards || []).filter((c: any) => c.id !== cardId),
-        })),
-      };
-    });
-
-    try {
-      await apiClient(`/cards/${cardId}`, { method: 'DELETE' });
-    } catch (err: any) {
-      console.error('Lỗi xóa thẻ:', err);
-      if (previousLists) {
-        setBoard((prev: any) => ({ ...prev, lists: previousLists }));
-      }
-      void alertDialog({ message: 'Không thể xóa thẻ, đang khôi phục dữ liệu...', variant: 'error' });
-    }
   };
 
   const handleOpenCardDetail = (cardId: string) => {
@@ -3250,6 +3178,17 @@ export default function BoardDetailPage({
                         </button>
                       )}
 
+                      <button
+                        onClick={() => {
+                          setIsBoardMenuOpen(false);
+                          setIsArchivedItemsOpen(true);
+                        }}
+                        className="w-full min-h-7 text-left px-2.5 py-1 rounded-md font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Archive className="w-3.5 h-3.5 shrink-0" />
+                        <span>Mục đã lưu trữ</span>
+                      </button>
+
                       {board?.canDelete && !isGuest && (
                         <>
                           <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
@@ -3452,7 +3391,7 @@ export default function BoardDetailPage({
                     onRefreshBoard={() => fetchBoard(true)}
                     onToggleCardComplete={handleToggleCardComplete}
                     onRenameList={handleRenameList}
-                    onDeleteList={handleDeleteList}
+                    onArchiveList={(id) => handleArchiveItem('lists', id)}
                     onCopyListRequest={(l) => setCopyingList(l)}
                     onMoveListRequest={(l) => setMovingList(l)}
                     onMoveAllCardsRequest={(l) => setMovingCardsList(l)}
@@ -3461,7 +3400,7 @@ export default function BoardDetailPage({
                     onQuickEditCardTitle={handleQuickEditCardTitle}
                     onMoveCardRequest={(c) => setMovingCard(c)}
                     onCopyCardRequest={(c) => setCopyingCard(c)}
-                    onDeleteCard={handleDeleteCard}
+                    onArchiveCard={(id) => handleArchiveItem('cards', id)}
                     onCardDragStart={handleCardDragStart}
                     onCardDragEnd={handleCardDragEnd}
                     onCardDrop={handleCardDrop}
@@ -3534,7 +3473,7 @@ export default function BoardDetailPage({
               board={effectiveBoard || board}
               onOpenCardDetail={handleOpenCardDetail}
               onRefreshBoard={() => fetchBoard(true)}
-              onDeleteCard={handleDeleteCard}
+              onArchiveCard={(id) => handleArchiveItem('cards', id)}
             />
           </div>
         )}
@@ -3576,6 +3515,15 @@ export default function BoardDetailPage({
 
       {/* MODALS */}
       {/* 1. Create List Modal */}
+      {isArchivedItemsOpen && (
+        <ArchivedItemsModal
+          boardId={boardId}
+          canEdit={canEditBoard}
+          onClose={() => setIsArchivedItemsOpen(false)}
+          onChanged={() => fetchBoard(true)}
+        />
+      )}
+
       <CreateListModal
         isOpen={isCreateListOpen}
         boardId={boardId}

@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import {
   MoreHorizontal,
   Plus,
-  Trash2,
+  Archive,
   Copy,
   ArrowRightLeft,
   ArrowUpDown,
@@ -31,7 +31,7 @@ interface ListColumnProps {
   onRefreshBoard: () => void;
   onToggleCardComplete?: (cardId: string, nextCompleted: boolean) => Promise<void> | void;
   onRenameList: (listId: string, newTitle: string) => Promise<void>;
-  onDeleteList: (listId: string) => Promise<void>;
+  onArchiveList: (listId: string) => Promise<void>;
   onCopyListRequest: (list: any) => void;
   onMoveListRequest: (list: any) => void;
   onMoveAllCardsRequest: (list: any) => void;
@@ -40,7 +40,7 @@ interface ListColumnProps {
   onQuickEditCardTitle: (cardId: string, newTitle: string) => Promise<void>;
   onMoveCardRequest: (card: any) => void;
   onCopyCardRequest: (card: any) => void;
-  onDeleteCard: (cardId: string) => Promise<void>;
+  onArchiveCard: (cardId: string) => Promise<void>;
   onCardDragStart: (e: React.DragEvent, cardId: string, sourceListId: string) => void;
   onCardDragEnd: (e: React.DragEvent) => void;
   onCardDrop: (e: React.DragEvent, targetListId: string, targetPosition?: number) => void;
@@ -65,7 +65,7 @@ export default function ListColumn({
   onRefreshBoard,
   onToggleCardComplete,
   onRenameList,
-  onDeleteList,
+  onArchiveList,
   onCopyListRequest,
   onMoveListRequest,
   onMoveAllCardsRequest,
@@ -74,7 +74,7 @@ export default function ListColumn({
   onQuickEditCardTitle,
   onMoveCardRequest,
   onCopyCardRequest,
-  onDeleteCard,
+  onArchiveCard,
   onCardDragStart,
   onCardDragEnd,
   onCardDrop,
@@ -530,12 +530,12 @@ export default function ListColumn({
                   type="button"
                   onClick={() => {
                     setIsMenuOpen(false);
-                    onDeleteList(list.id);
+                    onArchiveList(list.id);
                   }}
-                  className="w-full px-2.5 py-1.5 text-left text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 transition-colors cursor-pointer"
+                  className="w-full px-2.5 py-1.5 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                  <span>Xóa danh sách</span>
+                  <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Lưu trữ danh sách</span>
                 </button>
               </div>,
               document.body,
@@ -560,7 +560,7 @@ export default function ListColumn({
               onToggleComplete={onToggleCardComplete}
               onMoveCardRequest={onMoveCardRequest}
               onCopyCardRequest={onCopyCardRequest}
-              onDeleteCard={onDeleteCard}
+              onArchiveCard={onArchiveCard}
               onQuickEditTitle={onQuickEditCardTitle}
               onDragStart={onCardDragStart}
               onDragEnd={onCardDragEnd}

@@ -27,44 +27,33 @@ export interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | null>(null);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(THEME_MODE_STORAGE_KEY) as ThemeMode | null;
-        if (saved === 'light' || saved === 'dark' || saved === 'system') {
-          return saved;
-        }
-      } catch {}
-    }
-    return 'light';
-  });
-
-  const [primaryColor, setPrimaryColorState] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(PRIMARY_COLOR_STORAGE_KEY);
-        if (saved) return saved;
-      } catch {}
-    }
-    return DEFAULT_PRIMARY_COLOR;
-  });
-
+  const [themeMode, setThemeModeState] = useState<ThemeMode>('light');
+  const [primaryColor, setPrimaryColorState] = useState(DEFAULT_PRIMARY_COLOR);
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
-  const [systemIsDark, setSystemIsDark] = useState<boolean>(false);
+  const [systemIsDark, setSystemIsDark] = useState(false);
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
 
-  // Monitor system color scheme
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
+    try {
+      const savedMode = localStorage.getItem(THEME_MODE_STORAGE_KEY);
+      if (savedMode === 'light' || savedMode === 'dark' || savedMode === 'system') {
+        setThemeModeState(savedMode);
+      }
+      const savedColor = localStorage.getItem(PRIMARY_COLOR_STORAGE_KEY);
+      if (savedColor) setPrimaryColorState(savedColor);
+    } catch {}
 
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    setSystemIsDark(mediaQuery.matches);
+    const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    setSystemIsDark(mediaQuery?.matches ?? false);
+    setPreferencesLoaded(true);
+
 
     const handleChange = (e: MediaQueryListEvent) => {
       setSystemIsDark(e.matches);
     };
 
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
+    mediaQuery?.addEventListener('change', handleChange);
+    return () => mediaQuery?.removeEventListener('change', handleChange);
   }, []);
 
   // Determine actual resolved theme (light or dark)
@@ -82,8 +71,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   // Apply theme classes and dynamic CSS variables to DOM
   useEffect(() => {
+    if (!preferencesLoaded) return;
     applyThemeToDom(resolvedTheme, palette);
-  }, [resolvedTheme, palette]);
+  }, [preferencesLoaded, resolvedTheme, palette]);
 
   const setThemeMode = useCallback((newMode: ThemeMode) => {
     setThemeModeState(newMode);

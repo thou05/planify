@@ -58,6 +58,18 @@ export class ListsController {
     return this.listsService.update(id, userId, dto);
   }
 
+  @Post('lists/:id/archive')
+  @ApiOperation({ summary: 'Lưu trữ danh sách' })
+  archive(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.listsService.setArchived(id, userId, true);
+  }
+
+  @Post('lists/:id/restore')
+  @ApiOperation({ summary: 'Khôi phục danh sách' })
+  restore(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.listsService.setArchived(id, userId, false);
+  }
+
   @Delete('lists/:id')
   @ApiOperation({ summary: 'Xóa cột List' })
   @ApiResponse({ status: 200, description: 'Xóa thành công' })

@@ -855,14 +855,10 @@ export class AutomationsService {
         if (!card?.id) break;
         await this.requireWrite(this.supabase
           .from('cards')
-          .update({ status: 'ARCHIVED' })
+          .update({ is_archived: true })
           .eq('id', card.id));
 
-        this.supabase.emitBoardEvent(automation.board_id, 'CARD_UPDATED', {
-          cardId: card.id,
-          updated: { status: 'ARCHIVED' },
-          senderId: actorId,
-        });
+        this.supabase.emitBoardEvent(automation.board_id, 'BOARD_REFRESH', { senderId: actorId });
         break;
       }
 
@@ -919,7 +915,8 @@ export class AutomationsService {
         const { data: boardLists } = await this.supabase
           .from('lists')
           .select('id')
-          .eq('board_id', automation.board_id);
+          .eq('board_id', automation.board_id)
+          .eq('is_archived', false);
 
         if (boardLists && boardLists.length > 0) {
           const listIds = boardLists.map((l) => l.id);
@@ -927,17 +924,18 @@ export class AutomationsService {
             .from('cards')
             .select('id')
             .in('list_id', listIds)
+            .eq('is_archived', false)
             .or('is_due_date_completed.eq.true,status.eq.DONE');
 
           if (doneCards && doneCards.length > 0) {
             for (const c of doneCards) {
               await this.requireWrite(this.supabase
                 .from('cards')
-                .update({ status: 'ARCHIVED' })
+                .update({ is_archived: true })
                 .eq('id', c.id));
             }
 
-            this.supabase.emitBoardEvent(automation.board_id, 'CARDS_ARCHIVED', {
+            this.supabase.emitBoardEvent(automation.board_id, 'BOARD_REFRESH', {
               count: doneCards.length,
               senderId: actorId,
             });

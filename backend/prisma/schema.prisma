@@ -182,6 +182,7 @@ model List {
   title     String   @db.VarChar(150)
   position  Int
   limit     Int?
+  is_archived Boolean @default(false)
 
   board     Board    @relation(fields: [board_id], references: [id], onDelete: Cascade)
   cards     Card[]
@@ -197,6 +198,7 @@ model Card {
   description           String?           @db.Text
   position              Int
   status                String            @default("TODO") @db.VarChar(30)
+  is_archived           Boolean           @default(false)
   start_date            DateTime?         @db.Timestamptz
   due_date              DateTime?         @db.Timestamptz
   reminder_at           DateTime?         @db.Timestamptz
@@ -322,7 +324,7 @@ model CardRelation {
   type            String @db.VarChar(30)
 
   card            Card   @relation("CardRelationSource", fields: [card_id], references: [id], onDelete: Cascade)
-  related_card    Card   @relation("CardRelationTarget", fields: [related_card_id], references: [id], onDelete: Restrict)
+  related_card    Card   @relation("CardRelationTarget", fields: [related_card_id], references: [id], onDelete: Cascade)
 
   @@unique([card_id, related_card_id, type])
   @@map("card_relations")

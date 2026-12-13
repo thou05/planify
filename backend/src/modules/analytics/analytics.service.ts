@@ -219,6 +219,7 @@ export class AnalyticsService {
       .from('lists')
       .select('id, title, position')
       .eq('board_id', boardId)
+      .eq('is_archived', false)
       .order('position', { ascending: true });
 
     if (listsError) {
@@ -269,7 +270,8 @@ export class AnalyticsService {
             )
           )
         `)
-        .in('list_id', listIds);
+        .in('list_id', listIds)
+        .eq('is_archived', false);
 
       if (cardsError) {
         this.logger.error(`Lỗi khi lấy cards: ${cardsError.message}`);
