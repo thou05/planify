@@ -41,6 +41,7 @@ export class AttachmentsController {
   @Post('cards/:cardId/attachments/upload')
   @UseInterceptors(
     FileInterceptor('file', {
+      defParamCharset: 'utf8',
       limits: {
         fileSize: 25 * 1024 * 1024, // 25 MB max file size
       },
