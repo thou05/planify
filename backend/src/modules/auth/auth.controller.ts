@@ -44,7 +44,7 @@ export class AuthController {
   @Post('google')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Đăng nhập / Đăng ký bằng Google OAuth ID Token' })
-  @ApiResponse({ status: 200, description: 'Xác thực Google thành công' })
+  @ApiResponse({ status: 200, description: 'Đăng nhập thành công hoặc yêu cầu xác nhận OTP khi tạo tài khoản mới' })
   @ApiResponse({ status: 400, description: 'Credential không hợp lệ' })
   async googleAuth(@Body() dto: GoogleAuthDto) {
     return this.authService.googleAuth(dto);

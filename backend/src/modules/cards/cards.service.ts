@@ -14,6 +14,12 @@ import { ActivitiesService } from '../activities/activities.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AutomationsService } from '../automations/automations.service';
 
+function throwIfInvalidCardDates(error: { code: string; message: string } | null) {
+  if (error?.code === '23514' && error.message.includes('"chk_card_dates"')) {
+    throw new BadRequestException('Ngày giờ hết hạn không được sớm hơn ngày giờ bắt đầu.');
+  }
+}
+
 @Injectable()
 export class CardsService {
   constructor(
@@ -81,6 +87,7 @@ export class CardsService {
       .single();
 
     if (error || !card) {
+      throwIfInvalidCardDates(error);
       throw new BadRequestException(error?.message || 'Không thể tạo thẻ mới');
     }
 
@@ -424,6 +431,7 @@ export class CardsService {
       .maybeSingle();
 
     if (error) {
+      throwIfInvalidCardDates(error);
       const fallback = await this.supabase
         .from('cards')
         .update(updateData)
@@ -452,6 +460,7 @@ export class CardsService {
     }
 
     if (error || !updated) {
+      throwIfInvalidCardDates(error);
       throw new BadRequestException(error?.message || 'Không thể cập nhật thẻ');
     }
 

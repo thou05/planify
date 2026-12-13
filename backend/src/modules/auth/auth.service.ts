@@ -41,6 +41,7 @@ const GOOGLE_VALID_ISSUERS = new Set([
 ]);
 const DEFAULT_JWKS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
+const GOOGLE_SIGNUP_OTP_TYPE = 'GOOGLE_REGISTER';
 
 @Injectable()
 export class AuthService {
@@ -381,15 +382,20 @@ export class AuthService {
 
     // 2. Nếu chưa tìm thấy theo google_id, tìm theo email
     if (!existingUser) {
-      const { data } = await this.supabase
+      const { data, error } = await this.supabase
         .from('users')
         .select('id, name, email, avatar, status, created_at, google_id, password_hash')
         .eq('email', email)
         .maybeSingle();
+      if (error) throw new BadRequestException('Không thể kiểm tra tài khoản. Vui lòng thử lại.');
       existingUser = data;
 
       if (existingUser && existingUser.status === 'LOCKED') {
         throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
+      }
+
+      if (existingUser && dto.otp) {
+        throw new ConflictException('Email này đã được đăng ký. Vui lòng đăng nhập lại.');
       }
 
       // Nếu user đã tồn tại bằng email này nhưng chưa liên kết google_id, hãy cập nhật liên kết
@@ -410,37 +416,33 @@ export class AuthService {
 
     let userToReturn = existingUser;
 
-    // 3. Nếu chưa tồn tại -> tạo mới user với status ACTIVE và password_hash null
+    // 3. Chỉ tạo tài khoản mới sau khi xác minh mã đã gửi tới email từ Google.
     if (!userToReturn) {
-      const fallbackName = name || email.split('@')[0];
-      const insertData: any = {
-        name: fallbackName,
-        email,
-        avatar,
-        password_hash: null,
-        status: 'ACTIVE',
-      };
-      if (googleId) insertData.google_id = googleId;
+      if (!dto.otp) {
+        return this.sendGoogleSignupOtp(email, name);
+      }
+      await this.verifyGoogleSignupOtp(email, dto.otp);
 
-      let { data: newUser, error } = await this.supabase
+      const fallbackName = name || email.split('@')[0];
+      const { data: newUser, error } = await this.supabase
         .from('users')
-        .insert(insertData)
-        .select('id, name, email, avatar, status, created_at')
+        .insert({
+          name: fallbackName,
+          email,
+          avatar,
+          google_id: googleId,
+          password_hash: null,
+          status: 'ACTIVE',
+        })
+        .select('id, name, email, avatar, status, created_at, google_id, password_hash')
         .maybeSingle();
 
-      if (error && error.message?.includes('google_id')) {
-        delete insertData.google_id;
-        const retry = await this.supabase
-          .from('users')
-          .insert(insertData)
-          .select('id, name, email, avatar, status, created_at')
-          .single();
-        newUser = retry.data;
-        error = retry.error;
+      if (error?.code === '23505') {
+        throw new ConflictException('Tài khoản đã được tạo. Vui lòng đăng nhập lại.');
       }
 
       if (error || !newUser) {
-        throw new BadRequestException(error?.message || 'Không thể tạo tài khoản từ Google');
+        throw new BadRequestException('Không thể tạo tài khoản từ Google. Vui lòng thử lại.');
       }
       userToReturn = newUser;
     }
@@ -467,6 +469,100 @@ export class AuthService {
       },
       accessToken,
     };
+  }
+
+  private async sendGoogleSignupOtp(email: string, name: string) {
+    const { data: current, error: lookupError } = await this.supabase
+      .from('auth_otps')
+      .select('id, created_at')
+      .eq('email', email)
+      .eq('type', GOOGLE_SIGNUP_OTP_TYPE)
+      .maybeSingle();
+
+    const sendError = 'Không thể tạo mã xác thực. Vui lòng thử lại sau.';
+    const cooldownError = 'Vui lòng đợi 60 giây trước khi gửi lại mã.';
+    if (lookupError) throw new BadRequestException(sendError);
+
+    const now = Date.now();
+    if (current && now - Date.parse(current.created_at) < 60_000) {
+      throw new BadRequestException(cooldownError);
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const challenge = {
+      email,
+      type: GOOGLE_SIGNUP_OTP_TYPE,
+      otp_code: otp,
+      attempts: 0,
+      is_used: false,
+      created_at: new Date(now).toISOString(),
+      expires_at: new Date(now + 10 * 60_000).toISOString(),
+    };
+
+    const otps = this.supabase.from('auth_otps');
+    const write = current
+      ? otps.update(challenge).eq('id', current.id).eq('created_at', current.created_at)
+      : otps.insert(challenge);
+    const { data: saved, error } = await write.select('id').maybeSingle();
+
+    if (error?.code === '23505' || (!error && !saved)) {
+      throw new BadRequestException(cooldownError);
+    }
+    if (error || !saved) throw new BadRequestException(sendError);
+
+    try {
+      const { warning } = await this.mailService.sendRegisterOtp(email, otp, name);
+      return { requiresOtp: true as const, email, warning };
+    } catch (error) {
+      await this.supabase.from('auth_otps').delete()
+        .eq('id', saved.id).eq('created_at', challenge.created_at);
+      throw error;
+    }
+  }
+
+  private async verifyGoogleSignupOtp(email: string, otp: string) {
+    const { data: challenge, error } = await this.supabase
+      .from('auth_otps')
+      .select('id, created_at, expires_at, attempts')
+      .eq('email', email)
+      .eq('type', GOOGLE_SIGNUP_OTP_TYPE)
+      .eq('is_used', false)
+      .maybeSingle();
+
+    const unavailable = 'Mã xác thực không còn hiệu lực. Vui lòng yêu cầu mã mới.';
+    if (error || !challenge || Date.parse(challenge.expires_at) <= Date.now()) {
+      throw new BadRequestException(unavailable);
+    }
+    if (challenge.attempts >= 5) {
+      throw new BadRequestException('Bạn đã nhập sai quá số lần cho phép. Vui lòng yêu cầu mã mới.');
+    }
+
+    // Claim an attempt before testing the code so concurrent requests share the same limit.
+    const { data: attempt } = await this.supabase
+      .from('auth_otps')
+      .update({ attempts: challenge.attempts + 1 })
+      .eq('id', challenge.id)
+      .eq('created_at', challenge.created_at)
+      .eq('is_used', false)
+      .eq('attempts', challenge.attempts)
+      .gt('expires_at', new Date().toISOString())
+      .select('otp_code')
+      .maybeSingle();
+
+    if (!attempt) throw new BadRequestException('Không thể kiểm tra mã. Vui lòng thử lại.');
+    if (attempt.otp_code !== otp) throw new BadRequestException('Mã OTP không chính xác');
+
+    const { data: consumed } = await this.supabase
+      .from('auth_otps')
+      .update({ is_used: true })
+      .eq('id', challenge.id)
+      .eq('created_at', challenge.created_at)
+      .eq('is_used', false)
+      .gt('expires_at', new Date().toISOString())
+      .select('id')
+      .maybeSingle();
+
+    if (!consumed) throw new BadRequestException(unavailable);
   }
 
   /**
