@@ -145,7 +145,8 @@ export class SearchService {
       const { data: lists } = await this.supabase
         .from('lists')
         .select('id, title, board_id')
-        .in('board_id', authorizedBoardIds);
+        .in('board_id', authorizedBoardIds)
+        .eq('is_archived', false);
 
       const listMap = new Map<string, { title: string; board_id: string }>();
       (lists || []).forEach((l: any) => {
@@ -160,6 +161,7 @@ export class SearchService {
           .from('cards')
           .select('id, title, description, list_id')
           .in('list_id', listIds)
+          .eq('is_archived', false)
           .or(`title.ilike.%${safeQ}%,description.ilike.%${safeQ}%`)
           .limit(10);
 

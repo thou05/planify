@@ -17,16 +17,15 @@ export default function RootLayout({
 }) {
   return (
     <html lang="vi" suppressHydrationWarning>
-      <head>
-        {/* Zero-FOUC inline script: Sets dark class and CSS variables before first paint */}
+      {/* Extensions can inject attributes on body before React hydrates. */}
+      <body suppressHydrationWarning className="min-h-screen flex flex-col antialiased">
+        {/* Apply the saved theme before the browser parses the visible page. */}
         <script
+          id="planify-theme-init"
           dangerouslySetInnerHTML={{
             __html: `(function(){try{var m=localStorage.getItem('planify:theme-mode')||'light';var r=m==='system'?(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):m;if(r==='dark'){document.documentElement.classList.add('dark');}else{document.documentElement.classList.remove('dark');}var c=localStorage.getItem('planify:primary-color');if(c){document.documentElement.style.setProperty('--color-primary',c);document.documentElement.style.setProperty('--color-brand',c);}}catch(e){}})();`,
           }}
         />
-      </head>
-      {/* Extensions can inject attributes on body before React hydrates. */}
-      <body suppressHydrationWarning className="min-h-screen flex flex-col antialiased">
         <AuthProvider>
           <ThemeProvider>
             <AppLayoutClient>{children}</AppLayoutClient>

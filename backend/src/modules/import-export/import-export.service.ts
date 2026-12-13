@@ -238,6 +238,8 @@ export class ImportExportService {
         )
       `)
       .eq('board_id', boardId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
     // 3. Construct Clean Schema (No DB IDs)
@@ -924,6 +926,8 @@ export class ImportExportService {
       .from('lists')
       .select('id, title, position, cards(id, title, position)')
       .eq('board_id', boardId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
     const listMap = new Map<string, any>();

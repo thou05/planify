@@ -1,9 +1,11 @@
+import { withArchiveColumns } from '../../common/archive-schema';
 import { assertBoardWritable } from '../../common/board-access';
 import {
   Injectable,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateCardDto } from './dto/create-card.dto';
@@ -30,15 +32,17 @@ export class CardsService {
   ) { }
 
   async create(listId: string, userId: string, dto: CreateCardDto) {
-    const { data: list, error: lError } = await this.supabase
-      .from('lists')
-      .select('board_id, limit, board:boards (workspace_id)')
-      .eq('id', listId)
-      .maybeSingle();
+    const { data: list, error: lError } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('lists')
+        .select('board_id, limit, board:boards (workspace_id)')
+        .eq('id', listId);
+      if (hasArchiveColumns) query.eq('is_archived', false);
+      return query.maybeSingle();
+    });
 
-    if (lError || !list) {
-      throw new NotFoundException('Không tìm thấy danh sách (List)');
-    }
+    if (lError) throw new ServiceUnavailableException('Không thể tải danh sách lúc này. Vui lòng thử lại.');
+    if (!list) throw new NotFoundException('Không tìm thấy danh sách (List)');
 
     const boardId = list.board_id;
     const workspaceId = (list.board as any)?.workspace_id;
@@ -47,11 +51,17 @@ export class CardsService {
     }
 
     if (list.limit && list.limit > 0) {
-      const { count } = await this.supabase
-        .from('cards')
-        .select('*', { count: 'exact', head: true })
-        .eq('list_id', listId);
+      const { count, error } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('*', { count: 'exact', head: true })
+          .eq('list_id', listId);
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
+      if (error) throw new ServiceUnavailableException('Không thể kiểm tra giới hạn thẻ lúc này. Vui lòng thử lại.');
       if (count !== null && count >= list.limit) {
         throw new BadRequestException(`Danh sách đã đạt giới hạn tối đa (${list.limit} thẻ)`);
       }
@@ -59,13 +69,18 @@ export class CardsService {
 
     let position = dto.position;
     if (position === undefined) {
-      const { data: lastCard } = await this.supabase
-        .from('cards')
-        .select('position')
-        .eq('list_id', listId)
-        .order('position', { ascending: false })
-        .limit(1);
+      const { data: lastCard, error } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('position')
+          .eq('list_id', listId)
+          .order('position', { ascending: false });
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query.limit(1);
+      });
 
+      if (error) throw new ServiceUnavailableException('Không thể xác định vị trí thẻ. Vui lòng thử lại.');
       position = (lastCard?.[0]?.position ?? -1) + 1;
     }
 
@@ -216,11 +231,12 @@ export class CardsService {
   }
 
   async findById(cardId: string, userId: string) {
-    let { data: card, error } = await this.supabase
+    const loadCard = (includeChecklistMembers: boolean) =>
+      withArchiveColumns((hasArchiveColumns) => this.supabase
       .from('cards')
       .select(`
         *,
-        list:lists (id, title, board_id, board:boards (id, name, visibility, workspace_id)),
+        list:lists (id, title, board_id,${hasArchiveColumns ? ' is_archived,' : ''} board:boards (id, name, visibility, workspace_id, is_archived)),
         creator:users (id, name, email, avatar),
         checklists (
           id,
@@ -230,10 +246,10 @@ export class CardsService {
             id,
             content,
             is_completed,
-            position,
-            due_date,
-            user_id,
-            user:users (id, name, email, avatar)
+            position${includeChecklistMembers ? `,
+              due_date,
+              user_id,
+              user:users (id, name, email, avatar)` : ''}
           )
         ),
         card_labels (
@@ -272,70 +288,13 @@ export class CardsService {
         )
       `)
       .eq('id', cardId)
-      .maybeSingle();
+      .maybeSingle());
 
-    if (error) {
-      const fallback = await this.supabase
-        .from('cards')
-        .select(`
-          *,
-          list:lists (id, title, board_id, board:boards (id, name, visibility, workspace_id)),
-          creator:users (id, name, email, avatar),
-          checklists (
-            id,
-            title,
-            position,
-            items:checklist_items (
-              id,
-              content,
-              is_completed,
-              position
-            )
-          ),
-          card_labels (
-            label:labels (id, name, color)
-          ),
-          card_assignees (
-            id,
-            card_id,
-            user_id,
-            assigned_at,
-            user:users (id, name, email, avatar)
-          ),
-          comments (
-            id,
-            content,
-            created_at,
-            user:users (id, name, avatar)
-          ),
-          attachments (
-            id,
-            file_name,
-            file_url,
-            file_size
-          ),
-          custom_field_values (
-            id,
-            card_id,
-            field_id,
-            value,
-            field:custom_fields (
-              id,
-              board_id,
-              name,
-              field_type
-            )
-          )
-        `)
-        .eq('id', cardId)
-        .maybeSingle();
-      card = fallback.data;
-      error = fallback.error;
-    }
+    const primary = await loadCard(true);
+    const { data: card, error } = primary.error ? await loadCard(false) : primary;
 
-    if (error || !card) {
-      throw new NotFoundException('Không tìm thấy thông tin thẻ');
-    }
+    if (error) throw new ServiceUnavailableException('Không thể tải thông tin thẻ lúc này. Vui lòng thử lại.');
+    if (!card) throw new NotFoundException('Không tìm thấy thông tin thẻ');
 
     const boardId = (card.list as any)?.board_id;
     const access = boardId
@@ -350,11 +309,15 @@ export class CardsService {
   }
 
   async update(cardId: string, userId: string, dto: UpdateCardDto) {
-    const { data: card } = await this.supabase
-      .from('cards')
-      .select('id, title, list_id, position, list:lists (board_id)')
-      .eq('id', cardId)
-      .maybeSingle();
+    const { data: card } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('cards')
+        .select('id, title, list_id, position, list:lists!inner (board_id)')
+        .eq('id', cardId);
+      if (hasArchiveColumns) query.eq('is_archived', false).eq('list.is_archived', false);
+      else query.neq('status', 'ARCHIVED');
+      return query.maybeSingle();
+    });
 
     if (!card) {
       throw new NotFoundException('Không tìm thấy thẻ');
@@ -546,75 +509,111 @@ export class CardsService {
     return sanitizedUpdated;
   }
 
-  async delete(cardId: string, userId: string) {
-    const { data: card } = await this.supabase
+  private async getCardForArchive(cardId: string, userId: string) {
+    const { data: card, error } = await this.supabase
       .from('cards')
-      .select('id, list_id, position, list:lists (board_id)')
+      .select('id, is_archived, list_id, list:lists (board_id, is_archived, limit)')
       .eq('id', cardId)
       .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
 
-    if (!card) {
-      throw new NotFoundException('Không tìm thấy thẻ');
+    const list = card?.list as unknown as { board_id: string; is_archived: boolean; limit: number | null } | null;
+    if (!card || !list) throw new NotFoundException('Không tìm thấy thẻ');
+    await this.verifyBoardAccess(list.board_id, userId, true);
+    return { card, list };
+  }
+
+  async setArchived(cardId: string, userId: string, archived: boolean) {
+    const { card, list } = await this.getCardForArchive(cardId, userId);
+    if (list.is_archived) {
+      throw new BadRequestException('Hãy khôi phục danh sách trước khi thay đổi trạng thái lưu trữ của thẻ.');
+    }
+    if (card.is_archived === archived) return { id: cardId, is_archived: archived };
+
+    const changes: { is_archived: boolean; position?: number } = { is_archived: archived };
+    if (!archived) {
+      if (list.limit) {
+        const { count, error } = await this.supabase
+          .from('cards')
+          .select('id', { count: 'exact', head: true })
+          .eq('list_id', card.list_id)
+          .eq('is_archived', false);
+        if (error) throw new BadRequestException(error.message);
+        if (count !== null && count >= list.limit) {
+          throw new BadRequestException(`Danh sách đã đạt giới hạn tối đa (${list.limit} thẻ)`);
+        }
+      }
+      const { data: lastCard, error } = await this.supabase
+        .from('cards')
+        .select('position')
+        .eq('list_id', card.list_id)
+        .eq('is_archived', false)
+        .order('position', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw new BadRequestException(error.message);
+      changes.position = (lastCard?.position ?? -1) + 1;
     }
 
-    const boardId = (card.list as any)?.board_id;
-    if (boardId) {
-      await this.verifyBoardAccess(boardId, userId, true);
+    const { data: updated, error } = await this.supabase
+      .from('cards')
+      .update(changes)
+      .eq('id', cardId)
+      .eq('list_id', card.list_id)
+      .eq('is_archived', !archived)
+      .select('id, is_archived')
+      .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!updated) throw new BadRequestException('Thẻ đã thay đổi. Vui lòng tải lại bảng.');
+
+    this.supabase.emitBoardEvent(list.board_id, 'BOARD_REFRESH', { senderId: userId });
+    return updated;
+  }
+
+  async delete(cardId: string, userId: string) {
+    const { card, list } = await this.getCardForArchive(cardId, userId);
+    if (!card.is_archived || list.is_archived) {
+      throw new BadRequestException('Chỉ có thể xóa vĩnh viễn thẻ đã lưu trữ riêng trong một danh sách đang hoạt động.');
     }
 
-    const { error } = await this.supabase
+    const { data: deleted, error } = await this.supabase
       .from('cards')
       .delete()
-      .eq('id', cardId);
-
-    if (error) {
-      throw new BadRequestException(error.message);
-    }
-
-    // Re-index remaining cards in the list
-    const { data: remainingCards } = await this.supabase
-      .from('cards')
-      .select('id, position')
+      .eq('id', cardId)
       .eq('list_id', card.list_id)
-      .gt('position', card.position)
-      .order('position', { ascending: true });
+      .eq('is_archived', true)
+      .select('id')
+      .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!deleted) throw new BadRequestException('Thẻ đã thay đổi. Vui lòng tải lại bảng.');
 
-    if (remainingCards && remainingCards.length > 0) {
-      for (const item of remainingCards) {
-        await this.supabase
-          .from('cards')
-          .update({ position: item.position - 1 })
-          .eq('id', item.id);
-      }
-    }
-
-    if (boardId) {
-      this.supabase.emitBoardEvent(boardId, 'CARD_DELETED', {
-        cardId,
-        listId: card.list_id,
-        senderId: userId,
-      });
-    }
-
-    return { message: 'Xóa thẻ thành công' };
+    this.supabase.emitBoardEvent(list.board_id, 'BOARD_REFRESH', { senderId: userId });
+    return { message: 'Đã xóa vĩnh viễn thẻ' };
   }
 
   async move(cardId: string, userId: string, dto: MoveCardDto) {
-    const { data: sourceCard } = await this.supabase
-      .from('cards')
-      .select('id, list_id, position, list:lists (board_id)')
-      .eq('id', cardId)
-      .maybeSingle();
+    const { data: sourceCard } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('cards')
+        .select('id, list_id, position, list:lists!inner (board_id)')
+        .eq('id', cardId);
+      if (hasArchiveColumns) query.eq('is_archived', false).eq('list.is_archived', false);
+      else query.neq('status', 'ARCHIVED');
+      return query.maybeSingle();
+    });
 
     if (!sourceCard) {
       throw new NotFoundException('Không tìm thấy thẻ');
     }
 
-    const { data: targetList } = await this.supabase
-      .from('lists')
-      .select('id, board_id, limit')
-      .eq('id', dto.targetListId)
-      .maybeSingle();
+    const { data: targetList } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('lists')
+        .select('id, board_id, limit')
+        .eq('id', dto.targetListId);
+      if (hasArchiveColumns) query.eq('is_archived', false);
+      return query.maybeSingle();
+    });
 
     if (!targetList) {
       throw new NotFoundException('Không tìm thấy danh sách đích');
@@ -628,11 +627,17 @@ export class CardsService {
     const targetPosition = Math.max(0, dto.position);
 
     if (!isSameList && targetList.limit && targetList.limit > 0) {
-      const { count } = await this.supabase
-        .from('cards')
-        .select('*', { count: 'exact', head: true })
-        .eq('list_id', dto.targetListId);
+      const { count, error } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('*', { count: 'exact', head: true })
+          .eq('list_id', dto.targetListId);
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
+      if (error) throw new ServiceUnavailableException('Không thể kiểm tra giới hạn thẻ lúc này. Vui lòng thử lại.');
       if (count !== null && count >= targetList.limit) {
         throw new BadRequestException(`Danh sách đích đã đạt giới hạn tối đa (${targetList.limit} thẻ)`);
       }
@@ -640,11 +645,16 @@ export class CardsService {
 
     if (isSameList) {
       // 1. Fetch all cards in this list ordered by position
-      const { data: listCards } = await this.supabase
-        .from('cards')
-        .select('id, position')
-        .eq('list_id', sourceCard.list_id)
-        .order('position', { ascending: true });
+      const { data: listCards } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('id, position')
+          .eq('list_id', sourceCard.list_id)
+          .order('position', { ascending: true });
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
       const cards = listCards || [];
       const filtered = cards.filter((c) => c.id !== cardId);
@@ -663,11 +673,16 @@ export class CardsService {
     } else {
       // Moving across lists
       // 1. Re-normalize source list cards (excluding moved card)
-      const { data: sourceCards } = await this.supabase
-        .from('cards')
-        .select('id, position')
-        .eq('list_id', sourceCard.list_id)
-        .order('position', { ascending: true });
+      const { data: sourceCards } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('id, position')
+          .eq('list_id', sourceCard.list_id)
+          .order('position', { ascending: true });
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
       const filteredSource = (sourceCards || []).filter((c) => c.id !== cardId);
       const sourceUpdatePromises = filteredSource.map((c, index) =>
@@ -678,11 +693,16 @@ export class CardsService {
       );
 
       // 2. Insert into target list and re-normalize target list cards
-      const { data: targetCards } = await this.supabase
-        .from('cards')
-        .select('id, position')
-        .eq('list_id', dto.targetListId)
-        .order('position', { ascending: true });
+      const { data: targetCards } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('id, position')
+          .eq('list_id', dto.targetListId)
+          .order('position', { ascending: true });
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
       const filteredTarget = (targetCards || []).filter((c) => c.id !== cardId);
       const insertIdx = Math.min(targetPosition, filteredTarget.length);
@@ -753,25 +773,29 @@ export class CardsService {
   }
 
   async copy(cardId: string, userId: string, dto: CopyCardDto) {
-    const { data: sourceCard, error } = await this.supabase
-      .from('cards')
-      .select(`
-        *,
-        list:lists (board_id),
-        checklists (
-          id,
-          title,
-          position,
-          items:checklist_items (
+    const { data: sourceCard, error } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('cards')
+        .select(`
+          *,
+          list:lists!inner (board_id),
+          checklists (
             id,
-            content,
-            is_completed,
-            position
+            title,
+            position,
+            items:checklist_items (
+              id,
+              content,
+              is_completed,
+              position
+            )
           )
-        )
-      `)
-      .eq('id', cardId)
-      .maybeSingle();
+        `)
+        .eq('id', cardId);
+      if (hasArchiveColumns) query.eq('is_archived', false).eq('list.is_archived', false);
+      else query.neq('status', 'ARCHIVED');
+      return query.maybeSingle();
+    });
 
     if (error || !sourceCard) {
       throw new NotFoundException('Không tìm thấy thẻ cần sao chép');
@@ -784,21 +808,30 @@ export class CardsService {
 
     const targetListId = dto.targetListId || sourceCard.list_id;
 
-    const { data: targetList } = await this.supabase
-      .from('lists')
-      .select('id, board_id, limit')
-      .eq('id', targetListId)
-      .maybeSingle();
+    const { data: targetList } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('lists')
+        .select('id, board_id, limit')
+        .eq('id', targetListId);
+      if (hasArchiveColumns) query.eq('is_archived', false);
+      return query.maybeSingle();
+    });
 
     if (!targetList) throw new NotFoundException('Không tìm thấy danh sách đích');
     await this.verifyBoardAccess(targetList.board_id, userId, true);
 
     if (targetList.limit && targetList.limit > 0) {
-      const { count } = await this.supabase
-        .from('cards')
-        .select('*', { count: 'exact', head: true })
-        .eq('list_id', targetListId);
+      const { count, error } = await withArchiveColumns((hasArchiveColumns) => {
+        const query = this.supabase
+          .from('cards')
+          .select('*', { count: 'exact', head: true })
+          .eq('list_id', targetListId);
+        if (hasArchiveColumns) query.eq('is_archived', false);
+        else query.neq('status', 'ARCHIVED');
+        return query;
+      });
 
+      if (error) throw new ServiceUnavailableException('Không thể kiểm tra giới hạn thẻ lúc này. Vui lòng thử lại.');
       if (count !== null && count >= targetList.limit) {
         throw new BadRequestException(`Danh sách đích đã đạt giới hạn tối đa (${targetList.limit} thẻ)`);
       }
@@ -810,11 +843,16 @@ export class CardsService {
     }
 
     // Shift items in target list
-    const { data: itemsToShift } = await this.supabase
-      .from('cards')
-      .select('id, position')
-      .eq('list_id', targetListId)
-      .gte('position', targetPosition);
+    const { data: itemsToShift } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('cards')
+        .select('id, position')
+        .eq('list_id', targetListId)
+        .gte('position', targetPosition);
+      if (hasArchiveColumns) query.eq('is_archived', false);
+      else query.neq('status', 'ARCHIVED');
+      return query;
+    });
 
     if (itemsToShift) {
       for (const item of itemsToShift) {
@@ -898,12 +936,21 @@ export class CardsService {
     return this.findById(newCard.id, userId);
   }
 
-  async toggleAssignMember(cardId: string, userId: string, memberIdOrUserId: string) {
-    const { data: card } = await this.supabase
-      .from('cards')
-      .select('id, title, list:lists (board_id)')
-      .eq('id', cardId)
-      .maybeSingle();
+  async toggleAssignMember(
+    cardId: string,
+    userId: string,
+    memberIdOrUserId: string,
+    removeOnly = false,
+  ) {
+    const { data: card } = await withArchiveColumns((hasArchiveColumns) => {
+      const query = this.supabase
+        .from('cards')
+        .select('id, title, list:lists!inner (board_id)')
+        .eq('id', cardId);
+      if (hasArchiveColumns) query.eq('is_archived', false).eq('list.is_archived', false);
+      else query.neq('status', 'ARCHIVED');
+      return query.maybeSingle();
+    });
 
     if (!card) {
       throw new NotFoundException('Không tìm thấy thẻ');
@@ -923,7 +970,7 @@ export class CardsService {
 
     // 1. Tìm bản ghi board_members tương ứng (theo id hoặc user_id)
     let bMember: any = null;
-    const { data: foundById } = await this.supabase
+    const { data: foundById } = removeOnly ? { data: null } : await this.supabase
       .from('board_members')
       .select('id, board_id, user_id, role, user:users (id, name, email, avatar)')
       .eq('id', memberIdOrUserId)
@@ -949,26 +996,26 @@ export class CardsService {
     let targetUserName = 'thành viên';
     let effectiveBoardMemberId: string | null = null;
 
-    if (!bMember) {
+    if (!bMember && !removeOnly) {
       throw new BadRequestException(
         'Chỉ có thể phân công thành viên đã tham gia Bảng này với vai trò Quản trị viên hoặc Biên tập viên.',
       );
     }
 
-    if (bMember.role === 'VIEWER') {
+    if (!removeOnly && bMember?.role === 'VIEWER') {
       throw new BadRequestException('Thành viên có vai trò Người xem (Viewer) không thể nhận nhiệm vụ.');
     }
 
-    targetUserId = bMember.user?.id || bMember.user_id;
-    targetUserName = bMember.user?.name || 'thành viên';
-    effectiveBoardMemberId = bMember.id;
+    targetUserId = bMember?.user?.id || bMember?.user_id || memberIdOrUserId;
+    targetUserName = bMember?.user?.name || 'thành viên';
+    effectiveBoardMemberId = bMember?.id || null;
 
     // 3. Kiểm tra xem đã gán chưa theo user_id
     let existing: any = null;
     if (targetUserId) {
       const { data: exUser } = await this.supabase
         .from('card_assignees')
-        .select('id')
+        .select('id, user:users (name)')
         .eq('card_id', cardId)
         .eq('user_id', targetUserId)
         .maybeSingle();
@@ -987,10 +1034,12 @@ export class CardsService {
     }
 
     if (existing) {
-      await this.supabase
+      const { error } = await this.supabase
         .from('card_assignees')
         .delete()
         .eq('id', existing.id);
+      if (error) throw new BadRequestException(error.message);
+      targetUserName = existing.user?.name || targetUserName;
 
       if (wsIdForToggle) {
         await this.activitiesService.logActivity({
@@ -1010,6 +1059,8 @@ export class CardsService {
 
       return { assigned: false, user_id: targetUserId };
     } else {
+      if (removeOnly) return { assigned: false, user_id: targetUserId };
+
       const insertPayload: any = {
         card_id: cardId,
         user_id: targetUserId,

@@ -147,94 +147,26 @@ export class CommentsService {
   private async handleMentionNotifications(params: {
     cardId: string;
     boardId: string;
-    workspaceId?: string;
     authorId: string;
     authorName: string;
     cardTitle: string;
     content: string;
   }) {
-    const { cardId, boardId, workspaceId, authorId, authorName, cardTitle, content } = params;
-    if (!content.includes('@')) return;
+    const { cardId, boardId, authorId, authorName, cardTitle, content } = params;
+    if (!boardId || !content.includes('@')) return;
 
     try {
+      const { data: boardMembers, error } = await this.supabase
+        .from('board_members')
+        .select('user_id, user:users (id, name)')
+        .eq('board_id', boardId);
+      if (error) throw error;
+
       const usersMap = new Map<string, { id: string; name: string }>();
-
-      // 1. Lấy danh sách thành viên trong bảng
-      let isPrivateBoard = false;
-      if (boardId) {
-        const { data: bInfo } = await this.supabase
-          .from('boards')
-          .select('visibility')
-          .eq('id', boardId)
-          .maybeSingle();
-
-        if (bInfo?.visibility === 'PRIVATE') {
-          isPrivateBoard = true;
-        }
-
-        const { data: boardMembers } = await this.supabase
-          .from('board_members')
-          .select('user_id, user:users (id, name)')
-          .eq('board_id', boardId);
-
-        if (boardMembers) {
-          for (const bm of boardMembers) {
-            const u = bm.user as any;
-            if (bm.user_id && u?.name) {
-              usersMap.set(bm.user_id, { id: bm.user_id, name: u.name });
-            }
-          }
-        }
-      }
-
-      // 2. Lấy danh sách thành viên trong Workspace & Owner (Chỉ áp dụng khi KHÔNG PHẢI bảng PRIVATE và tác giả là thành viên chính thức Workspace)
-      if (workspaceId && !isPrivateBoard) {
-        const [{ data: wsOwnerRow }, { data: authorWsMember }] = await Promise.all([
-          this.supabase
-            .from('workspaces')
-            .select('owner_id')
-            .eq('id', workspaceId)
-            .maybeSingle(),
-          this.supabase
-            .from('workspace_members')
-            .select('role')
-            .eq('workspace_id', workspaceId)
-            .eq('user_id', authorId)
-            .maybeSingle(),
-        ]);
-
-        const isAuthorGuest =
-          wsOwnerRow?.owner_id !== authorId &&
-          (!authorWsMember || authorWsMember.role === 'GUEST');
-
-        if (!isAuthorGuest) {
-          const { data: wsMembers } = await this.supabase
-            .from('workspace_members')
-            .select('user_id, role, user:users (id, name)')
-            .eq('workspace_id', workspaceId);
-
-          if (wsMembers) {
-            for (const wm of wsMembers) {
-              if (wm.role === 'GUEST') continue;
-              const u = wm.user as any;
-              if (wm.user_id && u?.name && !usersMap.has(wm.user_id)) {
-                usersMap.set(wm.user_id, { id: wm.user_id, name: u.name });
-              }
-            }
-          }
-
-          const { data: ws } = await this.supabase
-            .from('workspaces')
-            .select('owner_id, owner:users!fk_workspace_owner (id, name)')
-            .eq('id', workspaceId)
-            .maybeSingle();
-
-          if (ws?.owner_id && !usersMap.has(ws.owner_id)) {
-            const ownerUser = ws.owner as any;
-            if (ownerUser?.name) {
-              usersMap.set(ws.owner_id, { id: ws.owner_id, name: ownerUser.name });
-            }
-          }
+      for (const member of boardMembers ?? []) {
+        const user = member.user as unknown as { name?: string } | null;
+        if (member.user_id && user?.name) {
+          usersMap.set(member.user_id, { id: member.user_id, name: user.name });
         }
       }
 
@@ -313,14 +245,13 @@ export class CommentsService {
       });
     }
 
-    // 2. Xử lý @mention và tạo notifications cho thành viên Board + Workspace
+    // 2. Xử lý @mention và tạo notifications cho thành viên Board
     if (boardId && content.includes('@')) {
       const authorName = (comment.user as any)?.name || 'Một thành viên';
       const cardTitle = card.title || 'thẻ công việc';
       await this.handleMentionNotifications({
         cardId,
         boardId,
-        workspaceId,
         authorId: userId,
         authorName,
         cardTitle,

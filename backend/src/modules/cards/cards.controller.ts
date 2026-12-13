@@ -58,6 +58,18 @@ export class CardsController {
     return this.cardsService.update(id, userId, dto);
   }
 
+  @Post('cards/:id/archive')
+  @ApiOperation({ summary: 'Lưu trữ thẻ' })
+  archive(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.cardsService.setArchived(id, userId, true);
+  }
+
+  @Post('cards/:id/restore')
+  @ApiOperation({ summary: 'Khôi phục thẻ' })
+  restore(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.cardsService.setArchived(id, userId, false);
+  }
+
   @Delete('cards/:id')
   @ApiOperation({ summary: 'Xóa thẻ' })
   @ApiResponse({ status: 200, description: 'Xóa thành công' })
@@ -103,6 +115,16 @@ export class CardsController {
       throw new BadRequestException('Vui lòng cung cấp user_id, board_member_id hoặc memberId');
     }
     return this.cardsService.toggleAssignMember(id, userId, targetId);
+  }
+
+  @Delete('cards/:id/assignees/:userId')
+  @ApiOperation({ summary: 'Gỡ người phụ trách hiện có, kể cả người đã rời bảng' })
+  removeAssignee(
+    @Param('id') id: string,
+    @Param('userId') targetUserId: string,
+    @CurrentUser('id') userId: string,
+  ) {
+    return this.cardsService.toggleAssignMember(id, userId, targetUserId, true);
   }
 
   @Post('cards/:id/members')

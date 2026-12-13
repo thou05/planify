@@ -373,6 +373,7 @@ CREATE TABLE public.lists (
     position INTEGER NOT NULL,
 
     "limit" INTEGER NULL,
+    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
 
     CONSTRAINT fk_list_board
         FOREIGN KEY (board_id)
@@ -415,6 +416,7 @@ CREATE TABLE public.cards (
     position INTEGER NOT NULL,
 
     status VARCHAR(30) NOT NULL DEFAULT 'TODO',
+    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
 
     start_date TIMESTAMPTZ NULL,
 
@@ -763,7 +765,7 @@ CREATE TABLE public.card_relations (
     CONSTRAINT fk_card_relation_target
         FOREIGN KEY (related_card_id)
         REFERENCES public.cards(id)
-        ON DELETE RESTRICT,
+        ON DELETE CASCADE,
 
     CONSTRAINT chk_card_relation_self
         CHECK (card_id <> related_card_id),

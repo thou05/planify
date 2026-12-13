@@ -1,3 +1,4 @@
+import { withArchiveColumns } from '../../common/archive-schema';
 import {
   Injectable,
   NotFoundException,
@@ -254,12 +255,27 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     this.isCheckingReminders = true;
     try {
       const now = new Date();
+      const boardRecipients = new Map<string, Promise<Set<string>>>();
+      const recipientsForBoard = (boardId: string) => {
+        const cached = boardRecipients.get(boardId);
+        if (cached) return cached;
+        const pending = (async () => {
+          const { data, error } = await this.supabase
+            .from('board_members')
+            .select('user_id')
+            .eq('board_id', boardId);
+          return new Set<string>(error ? [] : (data ?? []).map(member => member.user_id));
+        })();
+        boardRecipients.set(boardId, pending);
+        return pending;
+      };
 
       // =========================================================================
       // 1. QUÉT THỜI HẠN THẺ CÔNG VIỆC (CARDS)
       // ==========================================
-      const { data: cards, error: cardError } = await this.supabase
-        .from('cards')
+      const { data: cards, error: cardError } = await withArchiveColumns(hasArchiveColumns => {
+        const query = this.supabase
+          .from('cards')
         .select(`
           id,
           title,
@@ -270,6 +286,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           created_by,
           lists (
             id,
+            ${hasArchiveColumns ? 'is_archived,' : ''}
             board_id,
             boards (
               id,
@@ -280,14 +297,16 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
             user_id
           )
         `)
-        .eq('is_due_date_completed', false)
-        .not('due_date', 'is', null);
+          .eq('is_due_date_completed', false)
+          .not('due_date', 'is', null);
+        return hasArchiveColumns ? query.eq('is_archived', false) : query.neq('status', 'ARCHIVED');
+      });
 
       if (cardError) {
         console.error('Lỗi khi truy vấn thẻ đến hạn:', cardError);
       } else if (cards && cards.length > 0) {
         for (const c of cards as any[]) {
-          if (!c.due_date) continue;
+          if (!c.due_date || c.lists?.is_archived) continue;
           const dueDate = new Date(c.due_date);
           if (isNaN(dueDate.getTime())) continue;
 
@@ -352,8 +371,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
 
           if (!notifType || !deduplicateFromDate) continue;
 
-          for (const uId of Array.from(recipientUserIds)) {
-            if (targetUserId && uId !== targetUserId) continue;
+          const activeRecipients = await recipientsForBoard(boardId);
+          for (const uId of recipientUserIds) {
+            if (!activeRecipients.has(uId) || (targetUserId && uId !== targetUserId)) continue;
 
             // Chống trùng lặp: kiểm tra xem đã có thông báo kể từ deduplicateFromDate chưa
             const { data: existingNotif } = await this.supabase
@@ -383,7 +403,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       // =========================================================================
       // 2. QUÉT THỜI HẠN MỤC CÔNG VIỆC CON (CHECKLIST ITEMS)
       // =========================================================================
-      const { data: checklistItems, error: itemError } = await this.supabase
+      const { data: checklistItems, error: itemError } = await withArchiveColumns(hasArchiveColumns => this.supabase
         .from('checklist_items')
         .select(`
           id,
@@ -396,10 +416,13 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
             title,
             card:cards (
               id,
+              status,
+              ${hasArchiveColumns ? 'is_archived,' : ''}
               title,
               created_by,
               list:lists (
                 id,
+                ${hasArchiveColumns ? 'is_archived,' : ''}
                 board:boards (
                   id,
                   name
@@ -412,7 +435,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           )
         `)
         .eq('is_completed', false)
-        .not('due_date', 'is', null);
+        .not('due_date', 'is', null));
 
       if (itemError) {
         console.error('Lỗi khi truy vấn mục checklist đến hạn:', itemError);
@@ -423,7 +446,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           if (isNaN(dueDate.getTime())) continue;
 
           const card = item.checklist?.card;
-          if (!card) continue;
+          if (!card || card.is_archived || card.status === 'ARCHIVED' || card.list?.is_archived) continue;
 
           const boardId = card.list?.board?.id;
           const boardTitle = card.list?.board?.name || 'Bảng làm việc';
@@ -471,8 +494,9 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           const notifMessage = `Mục "${itemContent}" (thuộc thẻ "${cardTitle}") trong bảng "${boardTitle}" đã quá hạn vào lúc ${formattedDueDate}||/boards/${boardId}?cardId=${card.id}&itemId=${item.id}`;
           const deduplicateFromDate = dueDate.toISOString();
 
-          for (const uId of Array.from(recipientUserIds)) {
-            if (targetUserId && uId !== targetUserId) continue;
+          const activeRecipients = await recipientsForBoard(boardId);
+          for (const uId of recipientUserIds) {
+            if (!activeRecipients.has(uId) || (targetUserId && uId !== targetUserId)) continue;
 
             // Chống trùng lặp theo itemId
             const { data: existingNotif } = await this.supabase

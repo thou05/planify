@@ -558,8 +558,8 @@ export class WorkspacesService {
       }
     }
 
-    // Dọn dẹp liên hoàn: xóa card assignments và board membership trong tất cả các board của workspace
-    await this.cleanupUserFromWorkspaceBoards(workspaceId, currentUserId);
+    // Thu hồi tư cách thành viên Board, giữ các phân công trước đó.
+    const affectedBoardIds = await this.removeWorkspaceBoardMemberships(workspaceId, currentUserId);
 
     const { error } = await this.supabase
       .from('workspace_members')
@@ -570,6 +570,8 @@ export class WorkspacesService {
     if (error) {
       throw new BadRequestException(error.message);
     }
+
+    this.emitBoardMembershipRemovals(affectedBoardIds, currentUserId, currentUserId);
 
     await this.activitiesService.logActivity({
       workspaceId,
@@ -1118,8 +1120,8 @@ export class WorkspacesService {
 
     const targetName = targetUser?.name || targetUser?.email || 'thành viên';
 
-    // Dọn dẹp liên hoàn: xóa card assignments và board membership trong tất cả các board của workspace
-    await this.cleanupUserFromWorkspaceBoards(workspaceId, targetUserId);
+    // Thu hồi tư cách thành viên Board, giữ các phân công trước đó.
+    const affectedBoardIds = await this.removeWorkspaceBoardMemberships(workspaceId, targetUserId);
 
     const { error } = await this.supabase
       .from('workspace_members')
@@ -1130,6 +1132,8 @@ export class WorkspacesService {
     if (error) {
       throw new BadRequestException(error.message);
     }
+
+    this.emitBoardMembershipRemovals(affectedBoardIds, targetUserId, currentUserId);
 
     await this.activitiesService.logActivity({
       workspaceId,
@@ -1180,16 +1184,6 @@ export class WorkspacesService {
       throw new NotFoundException('Không tìm thấy Workspace');
     }
 
-    const { data: boards } = await this.supabase
-      .from('boards')
-      .select('id')
-      .eq('workspace_id', workspaceId);
-
-    const boardIds = (boards || []).map((b) => b.id);
-    if (boardIds.length === 0) {
-      return { message: 'Không có Bảng nào để xóa khách' };
-    }
-
     const { data: targetUser } = await this.supabase
       .from('users')
       .select('id, name, email')
@@ -1198,17 +1192,9 @@ export class WorkspacesService {
 
     const targetName = targetUser?.name || targetUser?.email || 'khách';
 
-    await this.cleanupUserFromWorkspaceBoards(workspaceId, guestUserId);
+    const affectedBoardIds = await this.removeWorkspaceBoardMemberships(workspaceId, guestUserId);
 
-    const { error } = await this.supabase
-      .from('board_members')
-      .delete()
-      .in('board_id', boardIds)
-      .eq('user_id', guestUserId);
-
-    if (error) {
-      throw new BadRequestException(error.message);
-    }
+    this.emitBoardMembershipRemovals(affectedBoardIds, guestUserId, currentUserId);
 
     await this.activitiesService.logActivity({
       workspaceId,
@@ -1321,67 +1307,33 @@ export class WorkspacesService {
     };
   }
 
-  private async cleanupUserFromWorkspaceBoards(workspaceId: string, userId: string) {
-    try {
-      // 1. Tìm tất cả boards trong workspace
-      const { data: boards } = await this.supabase
-        .from('boards')
-        .select('id')
-        .eq('workspace_id', workspaceId);
+  private async removeWorkspaceBoardMemberships(workspaceId: string, userId: string) {
+    const { data: boards, error: boardsError } = await this.supabase
+      .from('boards')
+      .select('id')
+      .eq('workspace_id', workspaceId);
+    if (boardsError) throw new BadRequestException(boardsError.message);
 
-      const boardIds = (boards || []).map((b: any) => b.id);
-      if (boardIds.length === 0) return;
+    const boardIds = (boards || []).map(board => board.id);
+    if (boardIds.length === 0) return boardIds;
 
-      // 2. Tìm tất cả cards trong các board này
-      const { data: lists } = await this.supabase
-        .from('lists')
-        .select('id, cards (id)')
-        .in('board_id', boardIds);
+    const { error } = await this.supabase
+      .from('board_members')
+      .delete()
+      .in('board_id', boardIds)
+      .eq('user_id', userId);
+    if (error) throw new BadRequestException(error.message);
 
-      const cardIds: string[] = [];
-      (lists || []).forEach((l: any) => {
-        (l.cards || []).forEach((c: any) => {
-          if (c.id) cardIds.push(c.id);
-        });
+    return boardIds;
+  }
+
+  private emitBoardMembershipRemovals(boardIds: string[], userId: string, actorId: string) {
+    for (const boardId of boardIds) {
+      this.supabase.emitBoardEvent(boardId, 'BOARD_MEMBERS_CHANGED', {
+        senderId: actorId,
+        targetUserId: userId,
+        action: 'REMOVED',
       });
-
-      // 3. Xóa card_assignees của user trong các card này
-      if (cardIds.length > 0) {
-        await this.supabase
-          .from('card_assignees')
-          .delete()
-          .in('card_id', cardIds)
-          .eq('user_id', userId);
-
-        // Fallback xóa theo board_member_id nếu schema cũ
-        const { data: bMembers } = await this.supabase
-          .from('board_members')
-          .select('id')
-          .in('board_id', boardIds)
-          .eq('user_id', userId);
-        const bmIds = (bMembers || []).map((m: any) => m.id);
-        if (bmIds.length > 0) {
-          await this.supabase
-            .from('card_assignees')
-            .delete()
-            .in('card_id', cardIds)
-            .in('board_member_id', bmIds);
-        }
-      }
-
-      // 4. Xóa board_members của user trong các board của workspace
-      await this.supabase
-        .from('board_members')
-        .delete()
-        .in('board_id', boardIds)
-        .eq('user_id', userId);
-
-      // Emit board events để các client đang mở board nhận được cập nhật
-      boardIds.forEach((bId: string) => {
-        this.supabase.emitBoardEvent(bId, 'BOARD_MEMBERS_CHANGED', { senderId: userId });
-      });
-    } catch (err) {
-      console.error('Lỗi dọn dẹp liên hoàn khi rời workspace:', err);
     }
   }
 }

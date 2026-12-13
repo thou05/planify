@@ -30,6 +30,7 @@ export class ListsService {
         .from('lists')
         .select('position')
         .eq('board_id', boardId)
+        .eq('is_archived', false)
         .order('position', { ascending: false })
         .limit(1);
 
@@ -80,6 +81,7 @@ export class ListsService {
     const { data: list } = await this.supabase
       .from('lists')
       .select('board_id')
+      .eq('is_archived', false)
       .eq('id', listId)
       .maybeSingle();
 
@@ -128,34 +130,71 @@ export class ListsService {
     return updated;
   }
 
-  async delete(listId: string, userId: string) {
-    const { data: list } = await this.supabase
+  private async getListForArchive(listId: string, userId: string) {
+    const { data: list, error } = await this.supabase
       .from('lists')
-      .select('board_id')
+      .select('board_id, is_archived')
       .eq('id', listId)
       .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!list) throw new NotFoundException('Không tìm thấy danh sách (List)');
+    await this.verifyBoardAccess(list.board_id, userId);
+    return list;
+  }
 
-    if (!list) {
-      throw new NotFoundException('Không tìm thấy danh sách (List)');
+  async setArchived(listId: string, userId: string, archived: boolean) {
+    const list = await this.getListForArchive(listId, userId);
+    if (list.is_archived === archived) return { id: listId, is_archived: archived };
+
+    const changes: { is_archived: boolean; position?: number } = { is_archived: archived };
+    if (!archived) {
+      const { data: lastList, error } = await this.supabase
+        .from('lists')
+        .select('position')
+        .eq('board_id', list.board_id)
+        .eq('is_archived', false)
+        .order('position', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw new BadRequestException(error.message);
+      changes.position = (lastList?.position ?? -1) + 1;
     }
 
-    await this.verifyBoardAccess(list.board_id, userId);
+    const { data: updated, error } = await this.supabase
+      .from('lists')
+      .update(changes)
+      .eq('id', listId)
+      .eq('board_id', list.board_id)
+      .eq('is_archived', !archived)
+      .select('id, is_archived')
+      .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!updated) throw new BadRequestException('Danh sách đã thay đổi. Vui lòng tải lại bảng.');
 
-    const { error } = await this.supabase
+    this.supabase.emitBoardEvent(list.board_id, 'BOARD_REFRESH', { senderId: userId });
+    return updated;
+  }
+
+  async delete(listId: string, userId: string) {
+    const list = await this.getListForArchive(listId, userId);
+    if (!list.is_archived) {
+      throw new BadRequestException('Hãy lưu trữ danh sách trước khi xóa vĩnh viễn.');
+    }
+
+    // The list foreign key cascades to all of its cards, including archived cards.
+    const { data: deleted, error } = await this.supabase
       .from('lists')
       .delete()
-      .eq('id', listId);
+      .eq('id', listId)
+      .eq('board_id', list.board_id)
+      .eq('is_archived', true)
+      .select('id')
+      .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!deleted) throw new BadRequestException('Danh sách đã thay đổi. Vui lòng tải lại bảng.');
 
-    if (error) {
-      throw new BadRequestException(error.message);
-    }
-
-    this.supabase.emitBoardEvent(list.board_id, 'LIST_DELETED', {
-      listId,
-      senderId: userId,
-    });
-
-    return { message: 'Xóa danh sách thành công' };
+    this.supabase.emitBoardEvent(list.board_id, 'BOARD_REFRESH', { senderId: userId });
+    return { message: 'Đã xóa vĩnh viễn danh sách cùng toàn bộ thẻ' };
   }
 
   async reorder(boardId: string, userId: string, dto: ReorderListsDto) {
@@ -167,6 +206,7 @@ export class ListsService {
         .from('lists')
         .update({ position: index })
         .eq('id', id)
+        .eq('is_archived', false)
         .eq('board_id', boardId)
     );
 
@@ -213,6 +253,8 @@ export class ListsService {
         )
       `)
       .eq('id', listId)
+      .eq('is_archived', false)
+      .eq('cards.is_archived', false)
       .maybeSingle();
 
     if (lError || !sourceList) {
@@ -229,6 +271,7 @@ export class ListsService {
       .from('lists')
       .select('id, position')
       .eq('board_id', sourceList.board_id)
+      .eq('is_archived', false)
       .gte('position', newPosition);
 
     if (listsToShift && listsToShift.length > 0) {
@@ -323,6 +366,7 @@ export class ListsService {
     const { data: sourceList } = await this.supabase
       .from('lists')
       .select('board_id, limit')
+      .eq('is_archived', false)
       .eq('id', listId)
       .maybeSingle();
 
@@ -333,6 +377,7 @@ export class ListsService {
     const { data: targetList } = await this.supabase
       .from('lists')
       .select('board_id, limit')
+      .eq('is_archived', false)
       .eq('id', dto.targetListId)
       .maybeSingle();
 
@@ -352,6 +397,7 @@ export class ListsService {
       .from('cards')
       .select('position')
       .eq('list_id', dto.targetListId)
+      .eq('is_archived', false)
       .order('position', { ascending: false })
       .limit(1);
 
@@ -362,10 +408,13 @@ export class ListsService {
       .from('cards')
       .select('id')
       .eq('list_id', listId)
+      .eq('is_archived', false)
       .order('position', { ascending: true });
 
     if (targetList.limit > 0) {
-      const { count, error } = await this.supabase.from('cards').select('*', { count: 'exact', head: true }).eq('list_id', dto.targetListId);
+      const { count, error } = await this.supabase.from('cards').select('*', { count: 'exact', head: true })
+        .eq('list_id', dto.targetListId)
+        .eq('is_archived', false);
       if (error || count === null || count + (sourceCards?.length || 0) > targetList.limit) throw new BadRequestException('Danh sách đích vượt giới hạn thẻ');
     }
     if (sourceCards && sourceCards.length > 0) {
@@ -391,6 +440,7 @@ export class ListsService {
     const { data: list } = await this.supabase
       .from('lists')
       .select('board_id')
+      .eq('is_archived', false)
       .eq('id', listId)
       .maybeSingle();
 
@@ -403,7 +453,8 @@ export class ListsService {
     const { data: cards, error } = await this.supabase
       .from('cards')
       .select('id, title, due_date, position')
-      .eq('list_id', listId);
+      .eq('list_id', listId)
+      .eq('is_archived', false);
 
     if (error || !cards) {
       throw new BadRequestException('Không thể lấy danh sách thẻ');
