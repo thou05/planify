@@ -7,6 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { CreateLinkAttachmentDto } from './dto/create-link-attachment.dto';
 import { UpdateAttachmentDto } from './dto/update-attachment.dto';
@@ -430,7 +431,7 @@ export class AttachmentsService {
     return { success: true };
   }
 
-  async download(id: string, userId: string, res: any) {
+  async download(id: string, userId: string, res: Response) {
     const { data: att, error } = await this.supabase
       .from('attachments')
       .select('*')
@@ -455,8 +456,8 @@ export class AttachmentsService {
       if (matches && matches.length === 3) {
         const mimeType = matches[1];
         const buffer = Buffer.from(matches[2], 'base64');
+        res.attachment(fileName);
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Security-Policy', 'sandbox');
         return res.send(buffer);
@@ -475,8 +476,8 @@ export class AttachmentsService {
 
           if (!downloadError && fileData) {
             const buffer = Buffer.from(await fileData.arrayBuffer());
+            res.attachment(fileName);
             res.setHeader('Content-Type', fileData.type || 'application/octet-stream');
-            res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
             res.setHeader('X-Content-Type-Options', 'nosniff');
             res.setHeader('Content-Security-Policy', 'sandbox');
             return res.send(buffer);
