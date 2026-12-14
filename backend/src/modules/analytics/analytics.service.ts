@@ -133,6 +133,33 @@ export class AnalyticsService {
     return key;
   }
 
+  private isDeprecatedModel(model: string): boolean {
+    const normalized = model.trim().toLowerCase();
+    return (
+      !normalized ||
+      normalized.startsWith('gemini-1.5-') ||
+      normalized.startsWith('gemini-2.0-') ||
+      normalized.startsWith('gemini-2.5-flash')
+    );
+  }
+
+  private getCandidateModels(): string[] {
+    const primary = (
+      this.configService.get<string>('GEMINI_MODEL') ||
+      process.env.GEMINI_MODEL ||
+      'gemini-3.8-flash'
+    ).trim();
+    const candidateList = [
+      ...(this.isDeprecatedModel(primary) ? [] : [primary]),
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+    ];
+    return candidateList.filter((m, idx, arr) => arr.indexOf(m) === idx);
+  }
+
   private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
     const { data: board, error: bError } = await this.supabase
       .from('boards')
@@ -679,11 +706,7 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
 }
         `.trim();
 
-        const candidateModels = [
-          'gemini-2.5-flash',
-          'gemini-1.5-flash',
-          'gemini-1.5-pro',
-        ];
+        const candidateModels = this.getCandidateModels();
 
         let aiResponseText = '';
         for (const model of candidateModels) {
@@ -691,6 +714,9 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
             const resp = await this.aiClient.models.generateContent({
               model,
               contents: prompt,
+              config: {
+                abortSignal: AbortSignal.timeout(15000),
+              },
             });
             aiResponseText = resp?.text || '';
             if (aiResponseText) break;

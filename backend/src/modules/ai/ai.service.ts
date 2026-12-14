@@ -82,19 +82,105 @@ export class AiService {
     return (
       this.configService.get<string>('GEMINI_MODEL') ||
       process.env.GEMINI_MODEL ||
-      'gemini-2.5-flash'
+      'gemini-3.8-flash'
+    ).trim();
+  }
+
+  private isDeprecatedModel(model: string): boolean {
+    const normalized = model.trim().toLowerCase();
+    return (
+      !normalized ||
+      normalized.startsWith('gemini-1.5-') ||
+      normalized.startsWith('gemini-2.0-') ||
+      normalized.startsWith('gemini-2.5-flash')
     );
   }
 
   private getCandidateModels(): string[] {
     const primary = this.getModelName();
     const candidateList = [
-      primary,
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
+      ...(this.isDeprecatedModel(primary) ? [] : [primary]),
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
     ];
     return candidateList.filter((m, idx, arr) => arr.indexOf(m) === idx);
+  }
+
+  private formatAiError(err: any, fallbackAction: string): string {
+    const rawMessage = typeof err?.message === 'string' ? err.message : String(err || '');
+    let statusCode: number | undefined =
+      typeof err?.status === 'number'
+        ? err.status
+        : typeof err?.code === 'number'
+          ? err.code
+          : undefined;
+    let statusText = '';
+
+    try {
+      const jsonMatch = rawMessage.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const apiErr = parsed?.error || parsed;
+        if (!statusCode && typeof apiErr?.code === 'number') {
+          statusCode = apiErr.code;
+        }
+        if (typeof apiErr?.status === 'string') {
+          statusText = apiErr.status.toUpperCase();
+        }
+      }
+    } catch {
+      // Ignore JSON parse errors
+    }
+
+    const upperMsg = `${rawMessage} ${statusText}`.toUpperCase();
+
+    if (
+      statusCode === 401 ||
+      statusCode === 403 ||
+      upperMsg.includes('UNAUTHENTICATED') ||
+      upperMsg.includes('PERMISSION_DENIED') ||
+      upperMsg.includes('API_KEY_INVALID') ||
+      upperMsg.includes('API KEY NOT VALID')
+    ) {
+      return `${fallbackAction}: GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra lại cấu hình API Key.`;
+    }
+
+    if (
+      statusCode === 429 ||
+      upperMsg.includes('RESOURCE_EXHAUSTED') ||
+      upperMsg.includes('QUOTA') ||
+      upperMsg.includes('RATE LIMIT')
+    ) {
+      return `${fallbackAction}: Đã vượt quá giới hạn lượt gọi (quota) của Gemini API. Vui lòng thử lại sau ít phút.`;
+    }
+
+    if (
+      err?.name === 'TimeoutError' ||
+      err?.name === 'AbortError' ||
+      statusCode === 503 ||
+      statusCode === 500 ||
+      upperMsg.includes('UNAVAILABLE') ||
+      upperMsg.includes('HIGH DEMAND') ||
+      upperMsg.includes('OVERLOADED') ||
+      upperMsg.includes('TIMEOUT') ||
+      upperMsg.includes('TIMED OUT') ||
+      upperMsg.includes('ABORTED')
+    ) {
+      return `${fallbackAction}: Máy chủ AI hiện đang quá tải hoặc phản hồi chậm tạm thời. Vui lòng thử lại sau giây lát.`;
+    }
+
+    if (
+      statusCode === 404 ||
+      upperMsg.includes('NOT_FOUND') ||
+      upperMsg.includes('NOT FOUND')
+    ) {
+      return `${fallbackAction}: Model AI hiện không khả dụng. Vui lòng kiểm tra lại cấu hình GEMINI_MODEL hoặc thử lại sau.`;
+    }
+
+    return `${fallbackAction}: Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.`;
   }
 
   private async verifyCardAccess(cardId: string, userId: string, requireEdit = false) {
@@ -265,6 +351,7 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
           model,
           contents: prompt,
           config: {
+            abortSignal: AbortSignal.timeout(15000),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -319,7 +406,7 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
 
     this.logger.error(`Lỗi khi gọi Gemini API phân rã thẻ ${cardId}: ${lastError?.message}`);
     throw new BadRequestException(
-      `Không thể phân rã công việc với AI: ${lastError?.message || 'Lỗi kết nối AI'}`,
+      this.formatAiError(lastError, 'Không thể phân rã công việc với AI'),
     );
   }
 
@@ -515,6 +602,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
           model,
           contents: prompt,
           config: {
+            abortSignal: AbortSignal.timeout(15000),
             temperature: 0.2,
           },
         });
@@ -535,7 +623,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
 
     this.logger.error(`Lỗi khi tạo Daily Standup cho board ${boardId}: ${lastError?.message}`);
     throw new BadRequestException(
-      `Không thể tạo báo cáo AI: ${lastError?.message || 'Lỗi kết nối AI'}`,
+      this.formatAiError(lastError, 'Không thể tạo báo cáo AI'),
     );
   }
 
@@ -776,6 +864,7 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
           model,
           contents: prompt,
           config: {
+            abortSignal: AbortSignal.timeout(15000),
             temperature: 0.1,
           },
         });
@@ -812,8 +901,9 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
       }
     }
 
+    this.logger.error(`Lỗi khi phân tích rủi ro AI cho board ${boardId}: ${lastError?.message}`);
     throw new BadRequestException(
-      `Không thể phân tích rủi ro AI: ${lastError?.message || 'Lỗi xử lý AI'}`,
+      this.formatAiError(lastError, 'Không thể phân tích rủi ro AI'),
     );
   }
 
@@ -926,6 +1016,9 @@ ${boardContext}
         const response = await client.models.generateContent({
           model,
           contents: fullPrompt,
+          config: {
+            abortSignal: AbortSignal.timeout(15000),
+          },
         });
 
         return {
@@ -939,8 +1032,9 @@ ${boardContext}
       }
     }
 
+    this.logger.error(`Lỗi khi trò chuyện AI Copilot cho board ${boardId}: ${lastError?.message}`);
     throw new BadRequestException(
-      `Không thể trò chuyện cùng AI Copilot: ${lastError?.message || 'Lỗi kết nối AI'}`,
+      this.formatAiError(lastError, 'Không thể trò chuyện cùng AI Copilot'),
     );
   }
 }
