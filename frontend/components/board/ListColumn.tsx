@@ -17,6 +17,7 @@ import {
   ArrowUpAZ,
   Clock,
   GripVertical,
+  Gauge,
 } from 'lucide-react';
 import KanbanCard from './KanbanCard';
 
@@ -31,6 +32,7 @@ interface ListColumnProps {
   onRefreshBoard: () => void;
   onToggleCardComplete?: (cardId: string, nextCompleted: boolean) => Promise<void> | void;
   onRenameList: (listId: string, newTitle: string) => Promise<void>;
+  onSetListLimit: (listId: string, currentLimit: number | null) => Promise<void>;
   onArchiveList: (listId: string) => Promise<void>;
   onCopyListRequest: (list: any) => void;
   onMoveListRequest: (list: any) => void;
@@ -65,6 +67,7 @@ export default function ListColumn({
   onRefreshBoard,
   onToggleCardComplete,
   onRenameList,
+  onSetListLimit,
   onArchiveList,
   onCopyListRequest,
   onMoveListRequest,
@@ -87,6 +90,7 @@ export default function ListColumn({
 }: ListColumnProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
+  const [isSettingLimit, setIsSettingLimit] = useState(false);
   const [menuCoords, setMenuCoords] = useState<{
     top: number;
     left: number;
@@ -250,8 +254,10 @@ export default function ListColumn({
     }
   };
 
-  const cardCount = list.cards?.length || 0;
-  const isLimitReached = Boolean(list.limit && list.limit > 0 && cardCount >= list.limit);
+  const limit = list.limit > 0 ? list.limit : null;
+  const fullList = limit === null ? list : boardLists.find((entry) => entry.id === list.id) ?? list;
+  const cardCount = fullList.cards?.length ?? 0;
+  const isLimitReached = limit !== null && cardCount >= limit;
   const isDropDisabled = Boolean(isLimitReached && draggedSourceListId !== null && draggedSourceListId !== list.id);
 
   return (
@@ -347,10 +353,10 @@ export default function ListColumn({
                 ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 font-bold'
                 : 'bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600'
             }`}
-            title={list.limit ? `Giới hạn WIP: ${list.limit} thẻ` : 'Số lượng thẻ'}
+            title={limit === null ? 'Số lượng thẻ' : `Giới hạn WIP: ${limit} thẻ`}
           >
             {cardCount}
-            {list.limit ? `/${list.limit}` : ''}
+            {limit === null ? '' : `/${limit}`}
           </span>
         </div>
 
@@ -402,11 +408,12 @@ export default function ListColumn({
 
                 <button
                   type="button"
+                  disabled={isLimitReached}
                   onClick={() => {
                     setIsMenuOpen(false);
                     setIsAddingCard(true);
                   }}
-                  className="w-full px-2.5 py-1.5 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 transition-colors cursor-pointer"
+                  className="w-full px-2.5 py-1.5 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>Thêm thẻ mới</span>
@@ -422,6 +429,24 @@ export default function ListColumn({
                 >
                   <Edit2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>Sửa tên danh sách</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSettingLimit}
+                  onClick={async () => {
+                    setIsMenuOpen(false);
+                    setIsSettingLimit(true);
+                    try {
+                      await onSetListLimit(list.id, limit);
+                    } finally {
+                      setIsSettingLimit(false);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Gauge className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Đặt giới hạn số thẻ</span>
                 </button>
 
                 <button

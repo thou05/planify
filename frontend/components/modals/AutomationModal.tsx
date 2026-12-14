@@ -41,6 +41,7 @@ interface AutomationModalProps {
   isOpen: boolean;
   onClose: () => void;
   boardId: string;
+  canManage: boolean;
   boardLists: any[];
   boardLabels: any[];
   boardMembers: any[];
@@ -68,17 +69,20 @@ export default function AutomationModal({
   isOpen,
   onClose,
   boardId,
+  canManage,
   boardLists = [],
   boardLabels = [],
   boardMembers = [],
   onAutomationsChanged,
 }: AutomationModalProps) {
-  const [activeTab, setActiveTab] = useState<TabType>('RULE');
+  const [selectedTab, setActiveTab] = useState<TabType>('RULE');
+  const activeTab = canManage ? selectedTab : 'BUTTON';
   const [automations, setAutomations] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [isBuilderOpen, setIsBuilderOpen] = useState(false);
   const [editingAutomation, setEditingAutomation] = useState<any | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<any | null>(null);
@@ -92,10 +96,11 @@ export default function AutomationModal({
   const fetchAutomations = async () => {
     try {
       setIsLoading(true);
+      setLoadError('');
       const res = await apiClient<any[]>(`/boards/${boardId}/automations`);
       setAutomations(res.data || []);
-    } catch (err: any) {
-      console.error('Error fetching automations:', err);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Không thể tải danh sách tự động hóa.');
     } finally {
       setIsLoading(false);
     }
@@ -134,11 +139,13 @@ export default function AutomationModal({
   useEffect(() => {
     if (isOpen && boardId) {
       fetchAutomations();
-      fetchTemplates();
-      fetchLogs();
-      fetchLabels();
+      if (canManage) {
+        fetchTemplates();
+        fetchLogs();
+        fetchLabels();
+      }
     }
-  }, [isOpen, boardId]);
+  }, [isOpen, boardId, canManage]);
 
   if (!isOpen) return null;
 
@@ -189,6 +196,7 @@ export default function AutomationModal({
 
   // Run Now
   const handleRunNow = async (automation: any) => {
+    if (!canManage && (automation.type !== 'BOARD_BUTTON' || !automation.is_enabled)) return;
     setRunningId(automation.id);
     try {
       const res = await apiClient<any>(`/automations/${automation.id}/run`, {
@@ -203,7 +211,7 @@ export default function AutomationModal({
           `Thực thi hoàn tất với lỗi: ${res.data?.log?.error_message || 'Vui lòng xem chi tiết trong Log'}`,
         );
       }
-      fetchLogs();
+      if (canManage) fetchLogs();
       onAutomationsChanged?.();
     } catch (err: any) {
       showNotification('error', err?.message || 'Lỗi khi chạy tự động hóa');
@@ -214,6 +222,7 @@ export default function AutomationModal({
 
   // Filter automations for active tab
   const filteredAutomations = automations.filter((a) => {
+    if (!canManage && !a.is_enabled) return false;
     if (activeTab === 'RULE') {
       if (a.type !== 'RULE') return false;
     } else if (activeTab === 'SCHEDULED') {
@@ -253,7 +262,9 @@ export default function AutomationModal({
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Tự động thực hiện các tác vụ lặp lại, tiết kiệm thời gian và giảm sai sót
+                  {canManage
+                    ? 'Quản lý quy tắc và nút tự động hóa của bảng.'
+                    : 'Chạy các nút quản trị viên đã bật trên bảng này.'}
                 </p>
               </div>
             </div>
@@ -285,7 +296,7 @@ export default function AutomationModal({
           )}
 
           {/* Navigation Tabs Bar */}
-          <div className="px-6 border-b border-slate-100 flex items-center justify-between gap-2 overflow-x-auto bg-slate-50/50 shrink-0">
+          {canManage && <div className="px-6 border-b border-slate-100 flex items-center justify-between gap-2 overflow-x-auto bg-slate-50/50 shrink-0">
             <div className="flex items-center gap-1">
               {[
                 { id: 'RULE', label: 'Quy tắc (Rules)', icon: Zap },
@@ -328,7 +339,7 @@ export default function AutomationModal({
                 <span>Tạo tự động hóa mới</span>
               </button>
             )}
-          </div>
+          </div>}
 
           {/* Search / Filter Subheader */}
           {activeTab !== 'LOGS' && activeTab !== 'TEMPLATES' && (
@@ -360,6 +371,15 @@ export default function AutomationModal({
                     <RefreshCw className="w-6 h-6 animate-spin text-amber-500 mx-auto" />
                     <p className="text-xs text-slate-500 font-medium">Đang tải danh sách tự động hóa...</p>
                   </div>
+                ) : loadError ? (
+                  <div className="py-10 text-center text-sm text-rose-700" role="alert">
+                    <p>{loadError}</p>
+                    <button type="button" onClick={() => void fetchAutomations()} className="mt-2 font-semibold underline">Thử lại</button>
+                  </div>
+                ) : filteredAutomations.length === 0 && !canManage ? (
+                  <p className="py-16 text-center text-sm text-slate-600">
+                    {searchQuery.trim() ? 'Không tìm thấy nút phù hợp.' : 'Bảng này chưa có nút tự động hóa nào được bật.'}
+                  </p>
                 ) : filteredAutomations.length === 0 ? (
                   <div className="py-16 text-center space-y-4 max-w-md mx-auto">
                     <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200/60 text-amber-600 flex items-center justify-center mx-auto shadow-sm">
@@ -465,7 +485,7 @@ export default function AutomationModal({
                             {/* Right Controls */}
                             <div className="flex items-center gap-2 shrink-0">
                               {/* Run Now Button */}
-                              <button
+                              {(canManage || auto.type === 'BOARD_BUTTON') ? <button
                                 type="button"
                                 onClick={() => handleRunNow(auto)}
                                 disabled={runningId === auto.id || !auto.is_enabled}
@@ -478,10 +498,10 @@ export default function AutomationModal({
                                   <Play className="w-3.5 h-3.5 text-amber-600" />
                                 )}
                                 <span>Chạy ngay</span>
-                              </button>
+                              </button> : <span className="text-xs text-slate-500">Mở thẻ để chạy</span>}
 
                               {/* On/Off Switch */}
-                              <button
+                              {canManage && <button
                                 type="button"
                                 onClick={(e) => handleToggle(auto.id, e)}
                                 className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center cursor-pointer ${
@@ -494,10 +514,10 @@ export default function AutomationModal({
                                     auto.is_enabled ? 'translate-x-5' : 'translate-x-0'
                                   }`}
                                 />
-                              </button>
+                              </button>}
 
                               {/* Action Menu (Edit, Duplicate, Delete) */}
-                              <div className="flex items-center gap-1 pl-2 border-l border-slate-200">
+                              {canManage && <div className="flex items-center gap-1 pl-2 border-l border-slate-200">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -526,7 +546,7 @@ export default function AutomationModal({
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
-                              </div>
+                              </div>}
                             </div>
                           </div>
                         </div>
@@ -696,7 +716,7 @@ export default function AutomationModal({
       </div>
 
       {/* Builder Modal */}
-      {isBuilderOpen && (
+      {canManage && isBuilderOpen && (
         <AutomationBuilderModal
           isOpen={isBuilderOpen}
           onClose={() => {
