@@ -3,9 +3,11 @@ import {
   NotFoundException,
   ForbiddenException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
+import { geminiAttempts } from '../../common/gemini-attempts';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 
 export interface BoardAnalyticsSummary {
@@ -131,33 +133,6 @@ export class AnalyticsService {
       }
     }
     return key;
-  }
-
-  private isDeprecatedModel(model: string): boolean {
-    const normalized = model.trim().toLowerCase();
-    return (
-      !normalized ||
-      normalized.startsWith('gemini-1.5-') ||
-      normalized.startsWith('gemini-2.0-') ||
-      normalized.startsWith('gemini-2.5-flash')
-    );
-  }
-
-  private getCandidateModels(): string[] {
-    const primary = (
-      this.configService.get<string>('GEMINI_MODEL') ||
-      process.env.GEMINI_MODEL ||
-      'gemini-3.8-flash'
-    ).trim();
-    const candidateList = [
-      ...(this.isDeprecatedModel(primary) ? [] : [primary]),
-      'gemini-3.8-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'gemini-flash-lite-latest',
-      'gemini-flash-latest',
-    ];
-    return candidateList.filter((m, idx, arr) => arr.indexOf(m) === idx);
   }
 
   private async verifyBoardAccess(boardId: string, userId: string, requireEdit = false) {
@@ -302,6 +277,7 @@ export class AnalyticsService {
 
       if (cardsError) {
         this.logger.error(`Lỗi khi lấy cards: ${cardsError.message}`);
+        throw new ServiceUnavailableException('Không thể tải dữ liệu thẻ để thống kê. Vui lòng thử lại sau.');
       } else {
         cards = cardData || [];
       }
@@ -337,17 +313,8 @@ export class AnalyticsService {
     const twoDaysLater = new Date(now.getTime() + 48 * 60 * 60 * 1000);
 
     // Chuẩn hóa hàm kiểm tra hoàn thành
-    const isCompletedCard = (c: any, listTitle: string = '') => {
-      if (c.is_due_date_completed) return true;
-      if (c.status === 'DONE' || c.status === 'COMPLETED') return true;
-      const lowerTitle = listTitle.toLowerCase();
-      return (
-        lowerTitle.includes('done') ||
-        lowerTitle.includes('xong') ||
-        lowerTitle.includes('hoàn thành') ||
-        lowerTitle.includes('completed')
-      );
-    };
+    const isCompletedCard = (card: any) =>
+      card.is_due_date_completed === true || card.status === 'DONE' || card.status === 'COMPLETED';
 
     // Tạo Map listId -> List
     const listMap = new Map<string, { id: string; title: string; position: number }>();
@@ -413,7 +380,7 @@ export class AnalyticsService {
     cards.forEach((card) => {
       const parentList = listMap.get(card.list_id);
       const listTitle = parentList?.title || '';
-      const isDone = isCompletedCard(card, listTitle);
+      const isDone = isCompletedCard(card);
 
       // Cập nhật list counts
       const lStat = listStatCounts.get(card.list_id);
@@ -657,6 +624,7 @@ export class AnalyticsService {
     } else if (score < 75 || summary.overdueRate > 10) {
       healthStatus = 'MODERATE';
     }
+    const summaryText = `Bảng "${data.board.name}" có ${summary.completedCards}/${summary.totalCards} thẻ đã hoàn thành (${summary.completionRate}%), ${summary.overdueCards} thẻ quá hạn và ${data.unassignedCardsCount} thẻ chưa phân công.`;
 
     // Thử gọi Gemini AI nếu có client
     const apiKey = this.resolveApiKey();
@@ -692,7 +660,6 @@ ${urgentCards.map((c) => `- [${c.isOverdue ? 'QUÁ HẠN' : 'SẮP ĐẾN HẠN'
 
 Yêu cầu trả về đúng định dạng JSON (không dùng markdown code block, chỉ trả về JSON thuần):
 {
-  "summary": "Tóm tắt 2-3 câu ngắn gọn về sức khỏe hiện tại của bảng và tiến độ tổng quan",
   "bottlenecks": [
     "Điểm nghẽn 1 (nếu có cột nào dồn ứ hoặc tình trạng trễ hạn)",
     "Điểm nghẽn 2"
@@ -704,46 +671,49 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
     "Hành động cụ thể 3"
   ]
 }
+Chỉ dùng dữ kiện đã cung cấp. Planify tự hiển thị thống kê tiến độ; không lặp lại số liệu tổng quan. Nếu dữ liệu không đủ để kết luận nguyên nhân hoặc mức độ quá tải, hãy nêu rõ.
         `.trim();
 
-        const candidateModels = this.getCandidateModels();
-
-        let aiResponseText = '';
-        for (const model of candidateModels) {
+        for (const { model, abortSignal } of geminiAttempts(this.configService, 'GEMINI_INSIGHTS_MODEL')) {
           try {
             const resp = await this.aiClient.models.generateContent({
               model,
               contents: prompt,
               config: {
-                abortSignal: AbortSignal.timeout(15000),
+                abortSignal,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    bottlenecks: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    workloadAnalysis: { type: Type.STRING },
+                    recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: ['bottlenecks', 'workloadAnalysis', 'recommendations'],
+                },
               },
             });
-            aiResponseText = resp?.text || '';
-            if (aiResponseText) break;
+            const parsed = JSON.parse(resp.text ?? 'null');
+            if (
+              typeof parsed?.workloadAnalysis !== 'string' || !parsed.workloadAnalysis.trim() ||
+              !Array.isArray(parsed.bottlenecks) || !parsed.bottlenecks.every((item: unknown) => typeof item === 'string') ||
+              !Array.isArray(parsed.recommendations) || !parsed.recommendations.every((item: unknown) => typeof item === 'string')
+            ) {
+              throw new Error('Gemini trả về nhận định thiếu dữ liệu hoặc không hợp lệ');
+            }
+            return {
+              score,
+              healthStatus,
+              summary: summaryText,
+              bottlenecks: parsed.bottlenecks,
+              workloadAnalysis: parsed.workloadAnalysis,
+              recommendations: parsed.recommendations,
+              generatedAt: new Date().toISOString(),
+              source: 'GEMINI',
+            };
           } catch (mErr) {
             this.logger.debug(`Model ${model} thất bại: ${mErr?.message || mErr}`);
           }
-        }
-
-        if (aiResponseText) {
-          let cleanJson = aiResponseText.trim();
-          if (cleanJson.startsWith('```json')) {
-            cleanJson = cleanJson.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-          } else if (cleanJson.startsWith('```')) {
-            cleanJson = cleanJson.replace(/^```\s*/, '').replace(/\s*```$/, '');
-          }
-
-          const parsed = JSON.parse(cleanJson);
-          return {
-            score,
-            healthStatus,
-            summary: parsed.summary || 'Dự án đang tiến triển theo kế hoạch.',
-            bottlenecks: parsed.bottlenecks || [],
-            workloadAnalysis: parsed.workloadAnalysis || 'Khối lượng công việc phân bổ tương đối đồng đều.',
-            recommendations: parsed.recommendations || [],
-            generatedAt: new Date().toISOString(),
-            source: 'GEMINI',
-          };
         }
       } catch (aiErr) {
         this.logger.warn(`AI Insight fallback sang Heuristic: ${aiErr?.message || aiErr}`);
@@ -756,7 +726,7 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
 
     if (summary.overdueCards > 0) {
       bottlenecks.push(
-        `Có ${summary.overdueCards} công việc bị trễ hạn (${summary.overdueRate}% tổng số thẻ), tập trung chủ yếu ở các thẻ deadline cũ.`,
+        `Có ${summary.overdueCards} công việc bị trễ hạn (${summary.overdueRate}% tổng số thẻ).`,
       );
       recommendations.push(
         `Rà soát lại ${summary.overdueCards} thẻ quá hạn, dời deadline thực tế hoặc phân bổ thêm người hỗ trợ.`,
@@ -776,7 +746,7 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
     const overloadedMember = members.find(
       (m) => m.assignedCardsCount >= 5 && m.overdueCardsCount >= 2,
     );
-    let workloadAnalysis = 'Phân bổ công việc giữa các thành viên đang ở mức cân bằng.';
+    let workloadAnalysis = 'Chưa phát hiện thành viên quá tải theo số thẻ được giao và số thẻ quá hạn.';
     if (overloadedMember) {
       workloadAnalysis = `Thành viên ${overloadedMember.name} đang phụ trách ${overloadedMember.assignedCardsCount} thẻ và có ${overloadedMember.overdueCardsCount} thẻ quá hạn.`;
       recommendations.push(
@@ -794,13 +764,6 @@ Yêu cầu trả về đúng định dạng JSON (không dùng markdown code blo
       recommendations.push('Duy trì nhịp độ làm việc hiện tại và cập nhật tiến độ đều đặn mỗi ngày.');
       recommendations.push('Kiểm tra các công việc sắp tới trong tuần để chuẩn bị tài nguyên.');
     }
-
-    const summaryText =
-      healthStatus === 'CRITICAL'
-        ? `Bảng "${data.board.name}" đang có dấu hiệu chậm tiến độ với ${summary.overdueCards} thẻ quá hạn. Cần tái cơ cấu ưu tiên ngay.`
-        : healthStatus === 'MODERATE'
-        ? `Bảng "${data.board.name}" đang vận hành ở mức trung bình (${summary.completionRate}% hoàn thành). Cần xử lý sớm các thẻ sắp tới hạn.`
-        : `Bảng "${data.board.name}" có chỉ số vận hành rất tốt, tỷ lệ hoàn thành đạt ${summary.completionRate}% và ít rủi ro deadline.`;
 
     return {
       score,

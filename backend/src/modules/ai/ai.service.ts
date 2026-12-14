@@ -4,10 +4,12 @@ import {
   ForbiddenException,
   BadRequestException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI, Type } from '@google/genai';
 import { assertBoardWritable } from '../../common/board-access';
+import { geminiAttempts } from '../../common/gemini-attempts';
 import { SupabaseService } from '../../integrations/supabase/supabase.service';
 import { ActivitiesService } from '../activities/activities.service';
 import { BreakdownTaskDto } from './dto/breakdown-task.dto';
@@ -78,37 +80,6 @@ export class AiService {
     return this.aiClient;
   }
 
-  private getModelName(): string {
-    return (
-      this.configService.get<string>('GEMINI_MODEL') ||
-      process.env.GEMINI_MODEL ||
-      'gemini-3.8-flash'
-    ).trim();
-  }
-
-  private isDeprecatedModel(model: string): boolean {
-    const normalized = model.trim().toLowerCase();
-    return (
-      !normalized ||
-      normalized.startsWith('gemini-1.5-') ||
-      normalized.startsWith('gemini-2.0-') ||
-      normalized.startsWith('gemini-2.5-flash')
-    );
-  }
-
-  private getCandidateModels(): string[] {
-    const primary = this.getModelName();
-    const candidateList = [
-      ...(this.isDeprecatedModel(primary) ? [] : [primary]),
-      'gemini-3.8-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'gemini-flash-lite-latest',
-      'gemini-flash-latest',
-    ];
-    return candidateList.filter((m, idx, arr) => arr.indexOf(m) === idx);
-  }
-
   private formatAiError(err: any, fallbackAction: string): string {
     const rawMessage = typeof err?.message === 'string' ? err.message : String(err || '');
     let statusCode: number | undefined =
@@ -177,7 +148,7 @@ export class AiService {
       upperMsg.includes('NOT_FOUND') ||
       upperMsg.includes('NOT FOUND')
     ) {
-      return `${fallbackAction}: Model AI hiện không khả dụng. Vui lòng kiểm tra lại cấu hình GEMINI_MODEL hoặc thử lại sau.`;
+      return `${fallbackAction}: Model AI hiện không khả dụng. Vui lòng kiểm tra cấu hình model của tính năng hoặc thử lại sau.`;
     }
 
     return `${fallbackAction}: Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.`;
@@ -338,20 +309,18 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
 
 [YÊU CẦU ĐẦU RA]:
 1. Viết tóm tắt súc tích về hướng tiếp cận kỹ thuật / mục tiêu chính.
-2. Ước lượng tổng số giờ thực hiện hợp lý.
+2. Ước lượng theo phạm vi thẻ và ghi rõ giả định quan trọng nếu mô tả còn thiếu. Không lặp lại các mục checklist đã có.
 3. Chia thành từ 3 đến 8 checklist items cụ thể (mỗi item nêu rõ hành động, ví dụ: 'Viết API POST /users', 'Thiết kế giao diện Modal Tailwind', 'Test trường hợp ngoại lệ').
 4. Với mỗi item, ước tính số phút thực hiện (30, 45, 60, 90, 120...) và độ ưu tiên (HIGH, MEDIUM, LOW).`;
 
-    const candidateModels = this.getCandidateModels();
-
     let lastError: any = null;
-    for (const model of candidateModels) {
+    for (const { model, abortSignal } of geminiAttempts(this.configService, 'GEMINI_BREAKDOWN_MODEL')) {
       try {
         const response = await client.models.generateContent({
           model,
           contents: prompt,
           config: {
-            abortSignal: AbortSignal.timeout(15000),
+            abortSignal,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -360,16 +329,14 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
                   type: Type.STRING,
                   description: 'Tóm tắt hướng tiếp cận kỹ thuật hoặc giải pháp',
                 },
-                estimatedHours: {
-                  type: Type.NUMBER,
-                  description: 'Tổng thời gian ước tính (giờ)',
-                },
                 checklistTitle: {
                   type: Type.STRING,
                   description: 'Tiêu đề đề xuất cho checklist mới',
                 },
                 items: {
                   type: Type.ARRAY,
+                  minItems: '3',
+                  maxItems: '8',
                   description: 'Danh sách các việc cụ thể cần làm',
                   items: {
                     type: Type.OBJECT,
@@ -379,15 +346,17 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
                         description: 'Nội dung công việc cụ thể',
                       },
                       estimatedMinutes: {
-                        type: Type.NUMBER,
+                        type: Type.INTEGER,
+                        minimum: 1,
                         description: 'Thời gian ước tính bằng phút',
                       },
                       priority: {
                         type: Type.STRING,
+                        enum: ['HIGH', 'MEDIUM', 'LOW'],
                         description: 'Độ ưu tiên: HIGH, MEDIUM, hoặc LOW',
                       },
                     },
-                    required: ['content'],
+                    required: ['content', 'estimatedMinutes', 'priority'],
                   },
                 },
               },
@@ -396,11 +365,24 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
           },
         });
 
-        const responseText = response.text || '{}';
-        return JSON.parse(responseText);
+        const result = JSON.parse(response.text ?? 'null');
+        if (
+          typeof result?.summary !== 'string' || !result.summary.trim() ||
+          typeof result.checklistTitle !== 'string' || !result.checklistTitle.trim() ||
+          !Array.isArray(result.items) || result.items.length < 3 || result.items.length > 8 ||
+          result.items.some((item: any) =>
+            typeof item?.content !== 'string' || !item.content.trim() ||
+            !Number.isSafeInteger(item.estimatedMinutes) || item.estimatedMinutes <= 0 ||
+            !['HIGH', 'MEDIUM', 'LOW'].includes(item.priority),
+          )
+        ) {
+          throw new Error('Gemini trả về checklist thiếu dữ liệu hoặc không hợp lệ');
+        }
+        const totalMinutes = result.items.reduce((total: number, item: any) => total + item.estimatedMinutes, 0);
+        return { ...result, estimatedHours: Number((totalMinutes / 60).toFixed(2)) };
       } catch (err: any) {
         lastError = err;
-        this.logger.warn(`Model ${model} thất bại: ${err?.message}, đang thử model tiếp theo...`);
+        this.logger.warn(`Model ${model} phân rã công việc thất bại: ${err?.message}`);
       }
     }
 
@@ -501,21 +483,22 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
     const client = this.getClient();
 
     // 1. Lấy dữ liệu lists và cards trên bảng
-    const { data: lists } = await this.supabase
+    const { data: lists, error: listsError } = await this.supabase
       .from('lists')
       .select(`
-        id,
         title,
-        position,
         cards (
           id,
           title,
-          description,
           status,
           due_date,
           is_due_date_completed,
           card_assignees (
-            user:users (name, email)
+            user:users (name)
+          ),
+          card_relations!fk_card_relation_source (
+            type,
+            related_card:cards!fk_card_relation_target (title, status, is_due_date_completed)
           )
         )
       `)
@@ -524,8 +507,12 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
       .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
+    if (listsError) {
+      this.logger.error(`Không thể tải dữ liệu Standup cho bảng ${boardId}: ${listsError.message}`);
+      throw new ServiceUnavailableException('Standup chưa tải được dữ liệu bảng. Vui lòng thử lại sau.');
+    }
+
     // 2. Lấy activity logs gần đây thuộc đúng board này và các card của board này
-    let recentActivitiesText = 'Không có hoạt động mới ghi nhận.';
     const boardTargetTypes: string[] = [`board:${boardId}`];
     for (const list of lists || []) {
       for (const card of (list as any).cards || []) {
@@ -551,24 +538,44 @@ ${dto?.customPrompt ? `- YÊU CẦU ĐẶC BIỆT TỪ NGƯỜI DÙNG: ${dto.cus
       activitiesQuery = activitiesQuery.eq('workspace_id', board.workspace_id);
     }
 
-    const { data: activities } = await activitiesQuery;
-
-    if (activities && activities.length > 0) {
-      recentActivitiesText = activities
-        .map((a: any) => `[${a.created_at}] ${a.user?.name || 'Thành viên'}: ${a.action}`)
-        .join('\n');
-    }
+    const { data: activities, error: activitiesError } = await activitiesQuery;
+    const recentActivities = activitiesError ? null : (activities ?? []).map((activity: any) => ({
+      at: activity.created_at,
+      target: activity.target_type,
+      member: activity.user?.name,
+      action: activity.action,
+    }));
+    const activityMarkdown = recentActivities === null
+      ? 'Không tải được lịch sử hoạt động.'
+      : recentActivities.slice(0, 5).map((activity) =>
+          `- ${activity.member || 'Thành viên'}: ${activity.action} (${activity.at})`,
+        ).join('\n') || 'Không có hoạt động gần đây được ghi nhận.';
 
     // Tổng hợp thống kê sơ bộ
     let totalCards = 0;
     let completedCards = 0;
-    const listSummaries = (lists || []).map((list: any) => {
-      const cList = list.cards || [];
-      totalCards += cList.length;
-      const doneInList = cList.filter((c: any) => c.is_due_date_completed || list.title.toLowerCase().includes('done') || list.title.toLowerCase().includes('hoàn thành')).length;
-      completedCards += doneInList;
-      return `- Cột "${list.title}": ${cList.length} thẻ (${cList.map((c: any) => c.title).slice(0, 5).join(', ')}${cList.length > 5 ? '...' : ''})`;
-    }).join('\n');
+    const now = Date.now();
+    const listSummaries = (lists ?? []).map((list: any) => {
+      const cards = (list.cards ?? []).map((card: any) => {
+        const completed = this.isCardComplete(card);
+        totalCards++;
+        if (completed) completedCards++;
+        return {
+          id: card.id,
+          title: card.title,
+          status: card.status,
+          completed,
+          dueDate: card.due_date,
+          overdue: !completed && Date.parse(card.due_date ?? '') < now,
+          assignees: (card.card_assignees ?? []).map((a: any) => a.user?.name).filter(Boolean),
+          blockedBy: completed ? [] : (card.card_relations ?? [])
+            .filter((r: any) => r.type === 'BLOCKED_BY' && r.related_card && !this.isCardComplete(r.related_card))
+            .map((r: any) => r.related_card.title),
+        };
+      });
+      return { title: list.title, cardCount: cards.length, cards };
+    });
+    const completionRate = totalCards ? Math.round(completedCards * 100 / totalCards) : 0;
 
     const prompt = `Bạn là một Agile Scrum Master kiêm Project Manager cấp cao.
 Hãy tạo Báo cáo Daily Standup và Đánh giá Tiến độ chi tiết cho Bảng Kanban "${board.name}".
@@ -576,48 +583,41 @@ Hãy tạo Báo cáo Daily Standup và Đánh giá Tiến độ chi tiết cho B
 [DỮ LIỆU HIỆN TẠI TRÊN BẢNG]:
 - Tên bảng: ${board.name}
 - Mô tả: ${board.description || 'Không có'}
-- Tổng số thẻ: ${totalCards} (Đã hoàn thành ước tính: ${completedCards})
-- Phân bổ cột:
-${listSummaries}
+- Tổng số thẻ: ${totalCards} (Đã hoàn thành: ${completedCards}, tỷ lệ ${completionRate}%)
+- Phân bổ cột và trạng thái từng thẻ: ${JSON.stringify(listSummaries)}
 
 [LỊCH SỬ HOẠT ĐỘNG GẦN ĐÂY]:
-${recentActivitiesText}
+${recentActivities === null ? 'Không tải được lịch sử hoạt động.' : JSON.stringify(recentActivities)}
 
 [YÊU CẦU ĐẦU RA]:
-Soạn thảo một báo cáo Daily Standup chuyên nghiệp bằng định dạng Markdown (tiếng Việt), bao gồm:
-1. 🎯 **Tổng quan tình hình Sprint & Tiến độ hiện tại** (nhận xét % hoàn thành, tốc độ).
-2. ✅ **Đã hoàn thành gần đây (What was done)**: Liệt kê các đầu việc hoặc chuyển dịch thẻ nổi bật.
-3. ⏳ **Đang triển khai & Trọng tâm hôm nay (What to do today)**: Các thẻ đang ở cột In Progress / TODO cần chú ý.
-4. ⚠️ **Rủi ro & Điểm nghẽn (Blockers / Bottlenecks)**: Thẻ quá hạn, cột nào đang bị dồn ứ nhiều task, thành viên nào có thể đang quá tải.
-5. 💡 **Hành động đề xuất cho Team (Actionable Recommendations)**: 2-3 lời khuyên thiết thực giúp team đẩy nhanh tiến độ.
-
-Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh động, thích hợp để copy paste vào Slack / Teams / Zalo.`;
-
-    const candidateModels = this.getCandidateModels();
+Soạn Markdown tiếng Việt với ba mục ngắn: Trọng tâm hôm nay, Rủi ro và điểm nghẽn, Hành động đề xuất. Planify tự hiển thị thống kê tiến độ và lịch sử hoạt động.
+Chỉ dùng dữ kiện được cung cấp. Dùng completed, overdue và blockedBy để xác định trạng thái. Tỷ lệ hoàn thành là tỷ lệ số thẻ, không phải tỷ lệ khối lượng công việc. Nếu thiếu lịch sử hoặc mốc so sánh, nói rõ giới hạn thay vì suy đoán tốc độ hoặc thời điểm hoàn thành. Dùng tên thẻ thay cho ID và diễn giải tự nhiên thay cho tên trường kỹ thuật.`;
 
     let lastError: any = null;
-    for (const model of candidateModels) {
+    for (const { model, abortSignal } of geminiAttempts(this.configService, 'GEMINI_STANDUP_MODEL')) {
       try {
         const response = await client.models.generateContent({
           model,
           contents: prompt,
           config: {
-            abortSignal: AbortSignal.timeout(15000),
+            abortSignal,
             temperature: 0.2,
           },
         });
 
+        const reportMarkdown = response.text?.trim();
+        if (!reportMarkdown) throw new Error('Gemini không trả về nội dung Standup');
         return {
           boardId,
           boardName: board.name,
           totalCards,
           completedCards,
-          reportMarkdown: response.text || 'Không có nội dung báo cáo',
+          reportMarkdown: `### Tiến độ hiện tại\nĐã hoàn thành ${completedCards}/${totalCards} thẻ (${completionRate}%).\n\n${reportMarkdown}\n\n### Hoạt động gần đây\n${activityMarkdown}`,
           generatedAt: new Date().toISOString(),
         };
       } catch (err: any) {
         lastError = err;
-        this.logger.warn(`Model ${model} tạo Standup thất bại: ${err?.message}, đang thử model tiếp theo...`);
+        this.logger.warn(`Model ${model} tạo Standup thất bại: ${err?.message}`);
       }
     }
 
@@ -694,11 +694,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
       });
 
       cList.forEach((c: any) => {
-        const isDone =
-          c.is_due_date_completed ||
-          c.status === 'DONE' ||
-          list.title.toLowerCase().includes('done') ||
-          list.title.toLowerCase().includes('hoàn thành');
+        const isDone = this.isCardComplete(c);
 
         if (isDone) {
           completedCards++;
@@ -730,8 +726,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
           (r: any) =>
             r.type === 'BLOCKED_BY' &&
             r.related_card &&
-            !r.related_card.is_due_date_completed &&
-            r.related_card.status !== 'DONE',
+            !this.isCardComplete(r.related_card),
         );
         if (blockers.length > 0 && !isDone) {
           blockedCards.push({
@@ -806,7 +801,7 @@ Hãy dùng format Markdown rõ ràng, bullet points đẹp mắt, emoji sinh đ�
 Hãy phân tích dữ liệu thực tế sau đây của Bảng Kanban "${board.name}" và tìm ra các rủi ro, điểm nghẽn (bottlenecks) và phương án khắc phục:
 
 [DỮ LIỆU DỰ ÁN]:
-${JSON.stringify(contextData, null, 2)}
+${JSON.stringify(contextData)}
 
 [YÊU CẦU]:
 Đánh giá khách quan, nhất quán, logic và trả về DUY NHẤT một chuỗi JSON hợp lệ (không kèm văn bản mở đầu hay kết thúc) theo schema sau.
@@ -855,16 +850,15 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
   ]
 }`;
 
-    const candidateModels = this.getCandidateModels();
-
     let lastError: any = null;
-    for (const model of candidateModels) {
+    for (const { model, abortSignal } of geminiAttempts(this.configService, 'GEMINI_RISK_MODEL')) {
       try {
         const response = await client.models.generateContent({
           model,
           contents: prompt,
           config: {
-            abortSignal: AbortSignal.timeout(15000),
+            abortSignal,
+            responseMimeType: 'application/json',
             temperature: 0.1,
           },
         });
@@ -882,6 +876,7 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
           : baselineScore;
 
         return {
+          ...result,
           boardId,
           boardName: board.name,
           scannedAt: new Date().toISOString(),
@@ -892,12 +887,11 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
             dueSoonCount: dueSoonCards.length,
             blockedCount: blockedCards.length,
           },
-          ...result,
           riskScore: finalRiskScore,
         };
       } catch (err: any) {
         lastError = err;
-        this.logger.warn(`Model ${model} quét rủi ro thất bại: ${err?.message}, thử model tiếp theo...`);
+        this.logger.warn(`Model ${model} quét rủi ro thất bại: ${err?.message}`);
       }
     }
 
@@ -910,31 +904,46 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
   // ==========================================
   // 5. AI BOARD COPILOT (CHATBOT THÔNG MINH)
   // ==========================================
+  private isCardComplete(card: { is_due_date_completed?: boolean; status?: string }) {
+    return (
+      card.is_due_date_completed === true || card.status === 'DONE' || card.status === 'COMPLETED'
+    );
+  }
+
+  private formatCopilotCardLinks(reply: string, cards: ReadonlyMap<string, { id: string; title: string }>) {
+    const references = /\[(?:\\.|[^\]\\\r\n])*\]\(card:([\w-]+)\)|(`?)(?:🏷️?[ \t]*)?\b(?:card:)?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b\2/gi;
+    return reply.replace(references, (match, linkedId, _quote, bareId) => {
+      const card = cards.get((linkedId ?? bareId).toLowerCase());
+      if (!card) return linkedId ? 'thẻ không xác định trên bảng' : match;
+
+      const title = card.title.replace(/\s*[\r\n]+\s*/g, ' ').replace(/[\\[\]]/g, '\\$&');
+      return '[' + title + '](card:' + card.id + ')';
+    });
+  }
+
   async chatWithBoardCopilot(boardId: string, userId: string, dto: BoardChatDto) {
     const board = await this.verifyBoardAccess(boardId, userId, true);
     const client = this.getClient();
 
-    const { data: lists } = await this.supabase
+    const { data: lists, error } = await this.supabase
       .from('lists')
       .select(`
-        id,
         title,
         cards (
           id,
           title,
-          description,
           status,
           due_date,
           is_due_date_completed,
           card_assignees (
-            user:users (id, name)
+            user:users (name)
           ),
           card_labels (
-            label:labels (name, color)
+            label:labels (name)
           ),
           card_relations!fk_card_relation_source (
             type,
-            related_card:cards!fk_card_relation_target (id, title, is_due_date_completed)
+            related_card:cards!fk_card_relation_target (id, title, status, is_due_date_completed)
           )
         )
       `)
@@ -943,92 +952,108 @@ Lưu ý: Chỉ số rủi ro tính toán từ dữ liệu cứng là ${baselineS
       .eq('cards.is_archived', false)
       .order('position', { ascending: true });
 
+    if (error) {
+      this.logger.error(`Không thể tải dữ liệu bảng cho Copilot ${boardId}: ${error.message}`);
+      throw new ServiceUnavailableException('Copilot chưa tải được dữ liệu bảng. Vui lòng thử lại sau.');
+    }
+
     const now = new Date();
-    const boardContext = (lists || [])
-      .map((l: any) => {
-        const cards = (l.cards || [])
-          .map((c: any) => {
-            const assignees = (c.card_assignees || [])
-              .map((a: any) => a.user?.name || a.board_member?.user?.name)
-              .filter(Boolean);
-            const labels = (c.card_labels || [])
-              .map((lb: any) => lb.label?.name)
-              .filter(Boolean);
-            const blockers = (c.card_relations || [])
-              .filter(
-                (r: any) =>
-                  r.type === 'BLOCKED_BY' && !r.related_card?.is_due_date_completed,
-              )
-              .map((r: any) => r.related_card?.title);
-
-            let timeNote = '';
-            if (c.due_date) {
-              const due = new Date(c.due_date);
-              const diffDays = Math.round(
-                (due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24),
-              );
-              if (!c.is_due_date_completed) {
-                timeNote =
-                  diffDays < 0
-                    ? ` (QUÁ HẠN ${Math.abs(diffDays)} ngày)`
-                    : ` (Hạn chót còn ${diffDays} ngày)`;
-              }
+    const listsContext = (lists ?? []).map((list: any) => ({
+      title: list.title,
+      cards: (list.cards ?? []).map((card: any) => {
+        const completed = this.isCardComplete(card);
+        const dueTimestamp = Date.parse(card.due_date ?? '');
+        let deadlineAt: string | null = null;
+        let deadlineStatus = completed ? 'COMPLETED' : 'NO_DEADLINE';
+        let minutesUntilDeadline: number | null = null;
+        if (Number.isFinite(dueTimestamp)) {
+          deadlineAt = new Date(dueTimestamp).toISOString();
+          if (!completed) {
+            const remainingTime = dueTimestamp - now.getTime();
+            minutesUntilDeadline = Math.trunc(remainingTime / 60_000);
+            if (remainingTime < 0) {
+              deadlineStatus = 'OVERDUE';
+            } else if (remainingTime <= 48 * 60 * 60_000) {
+              deadlineStatus = 'DUE_WITHIN_48_HOURS';
+            } else {
+              deadlineStatus = 'DUE_LATER';
             }
+          }
+        }
 
-            return `  - Thẻ: "${c.title}" [id: ${c.id}]${timeNote}
-    + Trạng thái: ${c.is_due_date_completed ? 'Đã hoàn thành' : 'Chưa hoàn thành'}
-    + Người làm: ${assignees.length > 0 ? assignees.join(', ') : 'Chưa giao'}
-    + Nhãn: ${labels.length > 0 ? labels.join(', ') : 'Không có'}
-    + Bị chặn bởi: ${blockers.length > 0 ? blockers.join(', ') : 'Không bị chặn'}`;
-          })
-          .join('\n');
+        const assignees = (card.card_assignees ?? [])
+          .map((assignment: any) => assignment.user?.name || assignment.board_member?.user?.name)
+          .filter(Boolean);
+        const labels = (card.card_labels ?? [])
+          .map((entry: any) => entry.label?.name)
+          .filter(Boolean);
+        const blockedBy = completed
+          ? []
+          : (card.card_relations ?? [])
+              .filter((relation: any) =>
+                relation.type === 'BLOCKED_BY' && relation.related_card &&
+                !this.isCardComplete(relation.related_card),
+              )
+              .map(({ related_card: blocker }: any) => ({ id: blocker.id, title: blocker.title }));
 
-        return `Cột "${l.title}":\n${cards || '  (Chưa có thẻ nào)'}`;
-      })
-      .join('\n\n');
+        return {
+          id: card.id,
+          title: card.title,
+          completed,
+          deadlineAt,
+          deadlineStatus,
+          minutesUntilDeadline,
+          assignees,
+          labels,
+          blockedBy,
+        };
+      }),
+    }));
 
-    const systemPrompt = `Bạn là Planify Copilot — Trợ lý AI Quản lý Dự án thông minh được tích hợp trực tiếp vào Bảng Kanban "${board.name}".
-Thời gian hiện tại: ${now.toLocaleDateString('vi-VN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
-
-[DỮ LIỆU HIỆN TẠI CỦA BẢNG KANBAN]:
-${boardContext}
-
-[HƯỚNG DẪN TRẢ LỜI]:
-1. Trả lời bằng tiếng Việt thân thiện, chuyên nghiệp, súc tích và có tính hành động cao.
-2. Khi đề cập đến một thẻ cụ thể, hãy viết theo định dạng: [Tên thẻ](card:cardId) (đúng id trong dữ liệu) để người dùng có thể bấm vào xem chi tiết thẻ ngay.
-3. Nếu người dùng hỏi về hạn chót (overdue / trễ hạn), hãy lọc và chỉ rõ thẻ nào, quá hạn bao lâu và ai đang phụ trách.
-4. Nếu người dùng hỏi về khối lượng công việc, hãy thống kê số thẻ của từng thành viên.
-5. Nếu người dùng hỏi lời khuyên hoặc tìm kiếm, hãy đưa ra phân tích chính xác dựa vào dữ liệu bảng trên.`;
-
-    const conversation = (dto.history || [])
-      .map(
-        (h) =>
-          `${h.role === 'user' ? 'Người dùng' : 'Planify Copilot'}: ${h.content}`,
-      )
-      .join('\n\n');
-    const fullPrompt = `${systemPrompt}\n\n[LỊCH SỬ HỘI THOẠI]:\n${conversation}\n\nNgười dùng: ${dto.message}\nPlanify Copilot:`;
-
-    const candidateModels = this.getCandidateModels();
+    const systemInstruction = `Bạn là Planify Copilot. Trả lời súc tích bằng tiếng Việt.
+Dùng dữ liệu bảng hiện tại làm nguồn chính xác hơn lịch sử hội thoại. Không đưa ra dữ kiện ngoài dữ liệu bảng. Nếu thiếu dữ liệu, nói rõ.
+Khi nhắc đến một thẻ trên bảng, hiển thị tiêu đề bằng [Tên thẻ](card:cardId). Chỉ dùng id trong đích liên kết, không hiển thị id trong nội dung câu trả lời.
+Assignees là người được phân công. Labels là nhãn của thẻ. Tiêu đề cột và tên nhãn không xác nhận được danh tính của một người.
+Chỉ đưa thẻ có deadlineStatus OVERDUE vào nhóm quá hạn và chỉ đưa DUE_WITHIN_48_HOURS vào nhóm sắp đến hạn trong 48 giờ. Không tự tính lại các nhóm đó từ thời gian đã làm tròn. Khi liệt kê hạn chót, ghi người phụ trách và dùng minutesUntilDeadline để mô tả thời gian theo giờ và phút. Nếu số phút là 0 mà thẻ đang quá hạn, ghi quá hạn chưa đầy một phút.
+Chỉ báo một thẻ đang bị chặn khi danh sách blockedBy của nó có phần tử. Khi được hỏi khối lượng công việc, đếm số thẻ được giao theo từng người.`;
+    const contents = JSON.stringify({
+      board: { name: board.name, asOf: now.toISOString(), lists: listsContext },
+      history: dto.history ?? [],
+      question: dto.message,
+    });
+    const cardsById = new Map<string, { id: string; title: string }>();
+    for (const list of listsContext) {
+      for (const { id, title, blockedBy } of list.cards) {
+        cardsById.set(id.toLowerCase(), { id, title });
+        for (const blocker of blockedBy) {
+          const key = blocker.id.toLowerCase();
+          if (!cardsById.has(key)) cardsById.set(key, blocker);
+        }
+      }
+    }
 
     let lastError: any = null;
-    for (const model of candidateModels) {
+    for (const { model, abortSignal } of geminiAttempts(this.configService, 'GEMINI_CHAT_MODEL')) {
       try {
         const response = await client.models.generateContent({
           model,
-          contents: fullPrompt,
+          contents,
           config: {
-            abortSignal: AbortSignal.timeout(15000),
+            systemInstruction,
+            abortSignal,
           },
         });
 
         return {
           boardId,
-          reply: response.text || 'Tôi đã tiếp nhận thông tin nhưng chưa có phản hồi.',
+          reply: response.text
+            ? this.formatCopilotCardLinks(response.text, cardsById)
+            : 'Tôi đã tiếp nhận thông tin nhưng chưa có phản hồi.',
           generatedAt: new Date().toISOString(),
         };
       } catch (err: any) {
         lastError = err;
-        this.logger.warn(`Model ${model} copilot chat thất bại: ${err?.message}, thử model tiếp theo...`);
+        this.logger.warn(`Model ${model} copilot chat thất bại: ${err?.message}`);
       }
     }
 
