@@ -8,6 +8,13 @@ interface MarkdownRendererProps {
   onOpenCard?: (cardId: string) => void;
 }
 
+const cardTitlePattern = String.raw`(?:\\.|[^\]\\\r\n])+`;
+const cardLinkPattern = String.raw`\[(?:${cardTitlePattern})\]\(card:[\w-]+\)`;
+const cardLink = new RegExp(String.raw`^\[(${cardTitlePattern})\]\(card:([\w-]+)\)$`);
+const boldPattern = String.raw`\*\*(?:${cardLinkPattern}|[^*])+\*\*`;
+const italicPattern = String.raw`\*(?:${cardLinkPattern}|[^*])+\*`;
+const inlineTokens = new RegExp('(' + [cardLinkPattern, boldPattern, italicPattern, '`[^`]+`'].join('|') + ')', 'g');
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   className = '',
@@ -45,13 +52,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   // Helper to parse inline **bold**, *italic*, `code`, and [Card](card:id)
   const renderInline = (text: string): React.ReactNode => {
     // Regex splits tokens while keeping delimiters
-    const parts = text.split(/(\[[^\]]+\]\(card:[^)]+\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
+    const parts = text.split(inlineTokens);
 
     return parts.map((part, index) => {
       // Check for card link: [Title](card:id)
-      const cardMatch = part.match(/^\[([^\]]+)\]\(card:([a-zA-Z0-9_-]+)\)$/);
+      const cardMatch = part.match(cardLink);
       if (cardMatch) {
-        const title = cardMatch[1];
+        const title = cardMatch[1].replace(/\\([\\[\]])/g, '$1');
         const cardId = cardMatch[2];
         return (
           <button
@@ -69,14 +76,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       if (part.startsWith('**') && part.endsWith('**')) {
         return (
           <strong key={index} className="font-bold text-slate-900">
-            {part.slice(2, -2)}
+            {renderInline(part.slice(2, -2))}
           </strong>
         );
       }
       if (part.startsWith('*') && part.endsWith('*')) {
         return (
           <em key={index} className="italic text-slate-600">
-            {part.slice(1, -1)}
+            {renderInline(part.slice(1, -1))}
           </em>
         );
       }
