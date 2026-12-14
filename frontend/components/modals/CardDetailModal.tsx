@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, ApiError } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import { createRealtimeClient } from '@/lib/supabase';
 import { canComment } from '@/lib/permissions';
@@ -377,6 +377,7 @@ function CardDetailSession({
   const detailRequestVersion = useRef(0);
   const [loadError, setLoadError] = useState('');
   const [card, setCard] = useState<any>(null);
+  const loadedCardBoardId = card?.id === effectiveCardId ? card.list?.board_id || boardId : null;
   const isArchived = Boolean(card?.is_archived || card?.list?.is_archived || card?.list?.board?.is_archived);
   const canEdit = canEditProp && !isArchived;
   const defaultAllowComment = !isArchived && canComment({ isArchived, isPublicNonMember });
@@ -432,6 +433,7 @@ function CardDetailSession({
   const [assignees, setAssignees] = useState<any[]>([]);
   const [boardMembers, setBoardMembers] = useState<any[]>([]);
   const [loadedAssigneeBoardId, setLoadedAssigneeBoardId] = useState<string | null>(null);
+  const assigneeRequestVersion = useRef(0);
   const [removingPreviousAssignee, setRemovingPreviousAssignee] = useState<string | null>(null);
   const [workspaceMembersList, setWorkspaceMembersList] = useState<any[]>(externalWsMembers || []);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
@@ -452,6 +454,7 @@ function CardDetailSession({
 
   // Thành viên có thể phân công (CHỈ các thành viên trong Bảng với vai trò ADMIN hoặc EDITOR)
   const assignableMembers = React.useMemo(() => {
+    if (!canEdit || !loadedCardBoardId || loadedAssigneeBoardId !== loadedCardBoardId) return [];
     return (boardMembers || []).map((m) => {
       const uId = m.user?.id || m.user_id;
       return {
@@ -463,7 +466,7 @@ function CardDetailSession({
         isBoardMember: true,
       };
     });
-  }, [boardMembers]);
+  }, [boardMembers, canEdit, loadedAssigneeBoardId, loadedCardBoardId]);
 
   // Không hiển thị thành viên ngoài Bảng trong danh sách phân công
   const suggestedWorkspaceMembers = React.useMemo<any[]>(() => [], []);
@@ -983,17 +986,29 @@ function CardDetailSession({
     }
   };
 
-  const fetchBoardMembers = async (boardId: string) => {
+  const fetchBoardMembers = useCallback(async (boardId: string) => {
+    const requestVersion = ++assigneeRequestVersion.current;
     try {
       const res = await apiClient<any[]>(`/boards/${boardId}/assignable-members`);
-      if (res.success && res.data) {
+      if (requestVersion === assigneeRequestVersion.current && res.success && res.data) {
         setBoardMembers(res.data);
         setLoadedAssigneeBoardId(boardId);
       }
     } catch {
       // ignore
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    setBoardMembers([]);
+    setLoadedAssigneeBoardId(null);
+    if (!isOpen || !canEdit || !loadedCardBoardId) {
+      return;
+    }
+
+    void fetchBoardMembers(loadedCardBoardId);
+    return () => { assigneeRequestVersion.current++; };
+  }, [isOpen, canEdit, isGuest, loadedCardBoardId, fetchBoardMembers]);
 
   const fetchBoardLabels = async (boardId: string) => {
     try {
@@ -1125,25 +1140,21 @@ function CardDetailSession({
 
   const [cardButtons, setCardButtons] = useState<any[]>([]);
   const [executingCardButtonId, setExecutingCardButtonId] = useState<string | null>(null);
-
-  const fetchCardButtons = async (bId: string) => {
-    if (!allowRunAutomations) {
-      setCardButtons([]);
-      return;
-    }
-    try {
-      const res = await apiClient<any[]>(`/boards/${bId}/automations?type=CARD_BUTTON`);
-      if (res.data && Array.isArray(res.data)) {
-        setCardButtons(res.data.filter((b: any) => b.is_enabled));
-      }
-    } catch {}
-  };
-
   useEffect(() => {
-    if (!allowRunAutomations) {
-      setCardButtons([]);
-    }
-  }, [allowRunAutomations]);
+    setCardButtons([]);
+    if (!isOpen || !allowRunAutomations || !loadedCardBoardId) return;
+
+    let cancelled = false;
+    void apiClient<any[]>(`/boards/${loadedCardBoardId}/automations?type=CARD_BUTTON`)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.data)) {
+          setCardButtons(res.data.filter((button) => button.is_enabled));
+        }
+      })
+      .catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [isOpen, allowRunAutomations, loadedCardBoardId]);
 
   const handleExecuteCardButton = async (btn: any) => {
     const currentId = activeCardId || cardId;
@@ -1238,14 +1249,6 @@ function CardDetailSession({
         const effectiveBoardId = c.list?.board_id || boardId;
         if (effectiveBoardId && lastLoadedBoardIdRef.current !== effectiveBoardId) {
           lastLoadedBoardIdRef.current = effectiveBoardId;
-          if (canEdit) {
-            fetchBoardMembers(effectiveBoardId);
-          }
-          if (allowRunAutomations) {
-            fetchCardButtons(effectiveBoardId);
-          } else {
-            setCardButtons([]);
-          }
           fetchBoardLabels(effectiveBoardId);
           fetchBoardCustomFields(effectiveBoardId);
         }
@@ -2086,6 +2089,7 @@ function CardDetailSession({
       onCardUpdated();
       onClose();
     } catch (err: any) {
+      if (err instanceof ApiError && err.status === 403) onCardUpdated();
       void alertDialog({ message: err.message || 'Không thể lưu trữ thẻ', variant: 'error' });
     }
   };
